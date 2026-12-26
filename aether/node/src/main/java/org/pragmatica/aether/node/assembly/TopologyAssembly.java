@@ -897,7 +897,9 @@ public sealed interface TopologyAssembly {
                                                                                 retainedDispatched.get()),
                                                      () -> configuredCoreCount(clusterConfigReader.get(),
                                                                                topologyCoreNodes),
-                                                     nodeId -> advertisedRole(membershipFsm.get(), nodeId));
+                                                     nodeId -> advertisedRole(membershipFsm.get(), nodeId),
+                                                     () -> fsmProjection(membershipFsm.get(),
+                                                                         MembershipFsm::countedMembers));
     }
 
     private static Option<String> advertisedRole(MembershipFsm membershipFsm, NodeId nodeId) {

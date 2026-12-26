@@ -202,7 +202,7 @@ sh target/hello-terra/bin/terra --check
 Terra check passed: 1 selected slices
 ```
 
-**Always build with `clean`.** `routes.toml` is turned into Java code during compilation, and when no Java file has changed Maven does not compile again. A route you have just protected would stay open.
+**Always build with `clean`.** `routes.toml` is turned into Java code during compilation, and when no Java file has changed Maven does not compile again. Without `clean`, the build then stops with `The generated code does not match the project files` and names the file you changed.
 
 `--check` reads the slices, the settings and the migrations and starts nothing. Now start it:
 

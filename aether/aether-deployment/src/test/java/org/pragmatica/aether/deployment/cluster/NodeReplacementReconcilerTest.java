@@ -774,8 +774,9 @@ class NodeReplacementReconcilerTest {
     // ---- v-2008 round: B4 / B5 / N3 / N4 ------------------------------------------------------------------------------
 
     @Test
-    void defaultTimings_giveTheCanaryANonZeroWait() {
-        assertThat(Timings.parse("").canaryWaitMs()).as("a canary that passes on its first look certifies a corpse").isGreaterThan(0);
+    void defaultTimings_holdTheCanaryForThirtySeconds() {
+        assertThat(Timings.parse("").canaryWaitMs()).as("longer than the default suspect timeout, so a silent death is seen")
+                                                    .isEqualTo(30_000L);
     }
 
     /// B5: the replacement dies silently right after the swap. The canary holds for its wait and sees the death: the original

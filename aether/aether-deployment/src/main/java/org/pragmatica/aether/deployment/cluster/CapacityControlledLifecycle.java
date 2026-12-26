@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -480,8 +481,21 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     @Override
     public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role) {
+        return allocatedNodes(role, _ -> true);
+    }
+
+    @Override
+    public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role, SourceName source) {
+        return allocatedNodes(role,
+                              value -> value.sourceName()
+                                            .equals(source.value()));
+    }
+
+    private Map<NodeId, CapacityReservationPhase> allocatedNodes(String role,
+                                                                 Predicate<CapacityReservationValue> included) {
         return reservations().entrySet()
                            .stream()
+                           .filter(entry -> included.test(entry.getValue()))
                            .filter(entry -> entry.getValue()
                                                  .intendedRole()
                                                  .equalsIgnoreCase(role))

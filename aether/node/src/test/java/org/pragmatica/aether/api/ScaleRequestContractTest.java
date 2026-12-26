@@ -6,6 +6,7 @@ package org.pragmatica.aether.api;
 
 import org.junit.jupiter.api.Test;
 
+import org.pragmatica.lang.Option;
 import org.pragmatica.aether.api.ManagementApiResponses.ScaleRequest;
 import org.pragmatica.json.JsonMapper;
 
@@ -38,8 +39,8 @@ class ScaleRequestContractTest {
                 .isTrue();
 
         parsed.onSuccess(request -> {
-            assertThat(request.source()).isEqualTo("eu-central");
-            assertThat(request.role()).isEqualTo("worker");
+            assertThat(request.source()).isEqualTo(Option.some("eu-central"));
+            assertThat(request.role()).isEqualTo(Option.some("worker"));
             assertThat(request.count()).isEqualTo(8);
             assertThat(request.expectedVersion()).isEqualTo(42);
         });
@@ -53,8 +54,8 @@ class ScaleRequestContractTest {
                                        ScaleRequest.class);
 
         parsed.onSuccess(request -> {
-            assertThat(request.source()).isEmpty();
-            assertThat(request.role()).isEqualTo("core");
+            assertThat(request.source()).isEqualTo(Option.some(""));
+            assertThat(request.role()).isEqualTo(Option.some("core"));
             assertThat(request.count()).isEqualTo(5);
         });
         assertThat(parsed.isSuccess()).isTrue();

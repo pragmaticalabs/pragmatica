@@ -223,6 +223,12 @@ final class IdentityRestartHarness {
         return launchRetiredNodeIdAmong(watcher, 0);
     }
 
+    /// As [#launchRetiredNodeIdAlone], for a launch expected to reach no verdict: the process stays up and is not linked, so the whole
+    /// `verdictBoundMs` is waited.
+    Verdict launchRetiredNodeIdAlone(AetherNode watcher, long verdictBoundMs) {
+        return launchRetiredNodeId(watcher, node -> node.connectedNodeCount() > 0, verdictBoundMs);
+    }
+
     /// As [#launchRetiredNodeId], for a `watcher` that has `otherLinks` CONNECTED links to peers other than X (the caller
     /// waits for them first): X is linked when the watcher holds more. `connectedNodeCount` counts the CONNECTED phase only,
     /// whereas `connectedPeerIds` also lists a peer a failed dial left EVICTED, which is not an admission.
@@ -231,6 +237,10 @@ final class IdentityRestartHarness {
     }
 
     private Verdict launchRetiredNodeId(AetherNode watcher, Predicate<AetherNode> linked) {
+        return launchRetiredNodeId(watcher, linked, VERDICT_BOUND_MS);
+    }
+
+    private Verdict launchRetiredNodeId(AetherNode watcher, Predicate<AetherNode> linked, long verdictBoundMs) {
         var refusalsBefore = refusals(watcher);
 
         awaitSlotFree(SLOT_RETIRED);
@@ -238,7 +248,7 @@ final class IdentityRestartHarness {
 
         awaitCondition("the watcher links to the process or the process exits",
                        () -> cluster.getNode(retired).isEmpty() || linked.test(watcher),
-                       VERDICT_BOUND_MS,
+                       verdictBoundMs,
                        false);
         awaitCondition("a linked process stays linked",
                        () -> cluster.getNode(retired).isEmpty() || !linked.test(watcher),

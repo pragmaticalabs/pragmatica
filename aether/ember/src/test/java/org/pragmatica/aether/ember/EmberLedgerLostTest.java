@@ -24,6 +24,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 ///   legitimate peer plus the stray is: the union is written, durably, before anyone is admitted (the regain arm).
 @PortBudget
 class EmberLedgerLostTest {
+    /// How long the two cases that expect NO admission by a wiped holder watch for one.
+    private static final long ABSENCE_WINDOW_MS = 20_000L;
+
     private final IdentityRestartHarness harness = new IdentityRestartHarness("ell");
 
     @AfterEach
@@ -64,7 +67,7 @@ class EmberLedgerLostTest {
         harness.deleteLedgerFile(harness.observer);
 
         var restartedB = harness.relaunch(harness.observer);
-        var verdict = harness.launchRetiredNodeIdAlone(restartedB);
+        var verdict = harness.launchRetiredNodeIdAlone(restartedB, ABSENCE_WINDOW_MS);
 
         assertThat(verdict.linked()).as("a wiped holder links to no new peer (A is down: any CONNECTED link of it is X)").isFalse();
         assertThat(verdict.processExited()).as("it is not told its identity is retired: it is not a verdict").isFalse();
@@ -121,7 +124,7 @@ class EmberLedgerLostTest {
         // Absence window: polled for its whole length so a link or a regained retirement ends it at once, then the asserts read the verdict.
         IdentityRestartHarness.awaitCondition("B links to a peer or regains the retirement (expected to stay unmet for the window)",
                                               () -> restartedB.connectedNodeCount() > 0 || harness.ledgerRetires(harness.observer, harness.retired),
-                                              20_000L,
+                                              ABSENCE_WINDOW_MS,
                                               false);
 
         assertThat(restartedB.connectedNodeCount()).as("one peer is no majority without its own offer: B links to nobody").isZero();

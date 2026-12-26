@@ -6,11 +6,8 @@ package org.pragmatica.jbct.slice.generator;
 /// The USER-range tag derivation, mirrored from `org.pragmatica.serialization.SliceCodec#hashedTag`
 /// so the processor can detect a collision at COMPILE time rather than at slice load.
 ///
-/// ## Why this is a copy and not a call
-/// Consumers put `slice-processor` on `annotationProcessorPaths`, which resolves only that artifact's
-/// compile-scoped transitive dependencies. Reaching `SliceCodec` from here would therefore mean
-/// pulling `serialization-api` — and Netty behind it — onto the annotation-processor path of every
-/// application that builds a slice. Six lines of a frozen algorithm is the cheaper trade.
+/// This is a copy of a frozen algorithm. A tag that is recorded (the `TAG` lines of a message format) is taken from
+/// `SliceCodec#deterministicTag`, which also knows the pinned tags of framework types.
 ///
 /// ## What drift would and would not break
 /// This value is used ONLY to compare two names for equality; the tag actually written to the wire is
