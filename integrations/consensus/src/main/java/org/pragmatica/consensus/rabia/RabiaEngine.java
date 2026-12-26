@@ -896,7 +896,21 @@ public class RabiaEngine<C extends Command> {
         voters = Option.some(configuration);
         voterHistory.addAll(configuration.members());
         currentConfig.set(Option.some(configuration.roster()));
-        voterListeners.forEach(listener -> listener.accept(configuration));
+        notifyVoterListeners(configuration);
+    }
+
+    /// A listener that throws leaves this node with a voter change only some of its parts know (#4775), so it goes the way of a
+    /// throw in the store's apply: the state machine's owner stops the node, and the `Throwable` still reaches the caller.
+    @Contract
+    @SuppressWarnings("JBCT-EX-01")
+    private void notifyVoterListeners(VoterConfiguration configuration) {
+        try {
+            voterListeners.forEach(listener -> listener.accept(configuration));
+        } catch (Throwable t) {
+            stateMachine.stopOwner("voter-change listener", t);
+
+            throw t;
+        }
     }
 
     /// The installed roster once nothing here can still change it: no §4 command is requested or
@@ -1885,11 +1899,11 @@ public class RabiaEngine<C extends Command> {
     ///
     /// The request becomes a special command carried out-of-batch on this voter's proposals, with the
     /// current epoch as its base. Weak-MVC agrees the slot R that carries it, and from R+1 the target
-    /// governs on every replica ([#applyReconfiguration]). A single add, a single remove and a one-slot
-    /// replacement are all expressible; a change is refused unless the voters it retains are a majority
-    /// of the target. The promise completes when this replica applies the agreed command, and fails with
-    /// [ReconfigurationError#SUPERSEDED] when a different change is applied first. Retirement of removed
-    /// resources waits for [#retirementSafeVoters], not for this promise.
+    /// governs on every replica ([#applyReconfiguration]). A change is refused unless it adds or removes
+    /// exactly one voter and the voters it retains are a majority of the target. The promise completes
+    /// when this replica applies the agreed command, and fails with [ReconfigurationError#SUPERSEDED]
+    /// when a different change is applied first. Retirement of removed resources waits for
+    /// [#retirementSafeVoters], not for this promise.
     public synchronized Promise<Unit> reconfigure(ClusterConfig target) {
         if (stopping.get()) {
             return new ConsensusError.NodeInactive(self).promise();
@@ -1947,6 +1961,10 @@ public class RabiaEngine<C extends Command> {
 
         if (!voters.map(command::retainsTargetMajority).or(false)) {
             return ReconfigurationError.INSUFFICIENT_RETAINED_VOTERS.result();
+        }
+
+        if (voters.map(command::changedVoters).or(0L) > 1) {
+            return ReconfigurationError.MORE_THAN_ONE_VOTER_CHANGED.result();
         }
 
         return addsMembers(command)
@@ -2032,16 +2050,17 @@ public class RabiaEngine<C extends Command> {
     /// governs. Slots are strictly sequential — a replica votes only in its current phase
     /// ([#canVoteRound1], [#canVoteRound2], [#canMakeDecision]) — so no replica casts a ballot for R+1
     /// before applying R, and every replica (a lagging one, an observer, a removed voter) switches
-    /// through this same path. A command whose base epoch is not the current one is a deterministic
-    /// no-op that still consumes its slot.
+    /// through this same path. A command whose base epoch is not the current one, or one that changes
+    /// two or more voters, is a deterministic no-op that still consumes its slot.
     private void applyReconfiguration(Phase slot, ReconfigurationCommand command) {
         voters.flatMap(command::successorOf)
               .onPresent(next -> installAppliedChange(slot, next))
-              .onEmpty(() -> log.info("Node {} applied voter reconfiguration at slot {} as a no-op: base epoch {}, current epoch {}",
+              .onEmpty(() -> log.info("Node {} applied voter reconfiguration at slot {} as a no-op: base epoch {}, current epoch {}, voters changed {} (only 1 is applied)",
                                       self,
                                       slot,
                                       command.baseEpoch(),
-                                      voterEpoch()));
+                                      voterEpoch(),
+                                      voters.map(command::changedVoters).or(0L)));
         settleRequests();
     }
 

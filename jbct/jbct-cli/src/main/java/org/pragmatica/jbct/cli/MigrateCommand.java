@@ -46,13 +46,7 @@ public class MigrateCommand implements Callable<Integer> {
     }
 
     private static List<PropertyTarget> resolvedTargets() {
-        var resolver = GitHubVersionResolver.gitHubVersionResolver();
-        var monorepo = resolver.pragmaticaLiteVersion();
-
-        return List.of(new PropertyTarget("pragmatica-lite.version", monorepo),
-                       new PropertyTarget("aether.version", resolver.aetherVersion()),
-                       new PropertyTarget("jbct.version", resolver.jbctVersion()),
-                       new PropertyTarget("platform.version", monorepo));
+        return fixedTargets(GitHubVersionResolver.gitHubVersionResolver().latestVersion());
     }
 
     private void printResult(MigrationResult result) {

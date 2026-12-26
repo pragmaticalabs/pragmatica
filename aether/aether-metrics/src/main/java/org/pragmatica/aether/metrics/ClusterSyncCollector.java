@@ -343,6 +343,17 @@ public interface ClusterSyncCollector {
     @Contract
     default void setCorePingObserver(Runnable observer) {}
 
+    /// The departed workers this node neither pings nor answers (#4678). A worker keeps its instances while a core answers it, so an answer
+    /// after its committed departure would leave them running beside their replacements. Unconfigured collectors know no departed worker.
+    @Contract
+    default void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {}
+
+    /// Whether `peer` is a departed worker this node must stay silent to; see [#setDepartedWorkers]. The cause in its record decides alone: a
+    /// last report of `DRAINING` is no exception, because the refill counts on the worker's fence, which may end before its drain timer.
+    default boolean isDepartedWorker(NodeId peer) {
+        return false;
+    }
+
     /// Monotonic elapsed time since this node directly received a pong from the peer.
     /// Absence means no direct evidence; it is neither a health assertion nor an inferred death.
     /// Hierarchical core polling covers cores and governors, while governor health reports cover workers.
@@ -462,6 +473,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<Predicate<NodeId>> coreSender = new AtomicReference<>(_ -> false);
     private final AtomicReference<Predicate<NodeId>> authoritySender = new AtomicReference<>(_ -> false);
     private final AtomicReference<Predicate<NodeId>> ownGovernor = new AtomicReference<>(_ -> false);
+    private final AtomicReference<Predicate<NodeId>> departedWorkers = new AtomicReference<>(_ -> false);
 
     private final AtomicReference<Option<ClusterDirectory>> heldDirectory = new AtomicReference<>(Option.none());
 
@@ -738,9 +750,18 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
             acceptAuthoritativeView(ping);
         }
 
-        answerPing(ping, authorized);
+        answerUnlessDeparted(ping, authorized);
         if (authorized) {
             handleDrainCommand(ping);
+        }
+    }
+
+    /// #4678: a departed worker gets no pong. Its fence counts a core's pong as contact, so an answer would keep its instances running beside
+    /// their replacements.
+    @Contract
+    private void answerUnlessDeparted(ClusterSyncPing ping, boolean fromLeader) {
+        if (!isDepartedWorker(ping.sender())) {
+            answerPing(ping, fromLeader);
         }
     }
 
@@ -768,8 +789,10 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         }
     }
 
+    /// An admission probe is no core contact (#4678): a core sends it to a worker it has recorded as departed, so counting it would renew that
+    /// worker's fence for as long as the probes last.
     private void recordCoreReachability(ClusterSyncPing ping) {
-        if (coreSender.get().test(ping.sender())) {
+        if (!ping.isObservationProbe() && coreSender.get().test(ping.sender())) {
             corePingObserver.get().run();
         }
     }
@@ -1211,6 +1234,18 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     @Contract
     public void setCorePingObserver(Runnable observer) {
         corePingObserver.set(observer);
+    }
+
+    @Override
+    @Contract
+    public void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {
+        departedWorkers.set(isDepartedWorker);
+    }
+
+    @Override
+    public boolean isDepartedWorker(NodeId peer) {
+        return departedWorkers.get()
+                              .test(peer);
     }
 
     @Override

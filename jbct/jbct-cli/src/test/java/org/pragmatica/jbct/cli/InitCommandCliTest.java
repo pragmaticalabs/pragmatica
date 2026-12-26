@@ -1,6 +1,12 @@
 package org.pragmatica.jbct.cli;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import org.pragmatica.jbct.init.GitHubVersionResolver;
 
 import picocli.CommandLine;
 
@@ -51,5 +57,23 @@ class InitCommandCliTest {
         assertThat(initSpec().findOption("--slice"))
                   .as("the dead --slice flag must be removed; --no-slice is the real opt-out")
                   .isNull();
+    }
+
+    /// #2793: `--terra` creates a Terra project; with `--no-slice` it would have nothing to run.
+    @Test
+    void initCommand_terra_createsATerraProjectOfTheOwnVersion(@TempDir Path tempDir) throws Exception {
+        var project = tempDir.resolve("hello");
+
+        assertThat(new CommandLine(new InitCommand()).execute("--terra", "--no-ai", project.toString())).isZero();
+        assertThat(project.resolve("src/main/terra/blueprint.toml")).exists();
+        assertThat(Files.readString(project.resolve("pom.xml"))).contains("<pragmatica-lite.version>" + GitHubVersionResolver.defaultPragmaticaVersion() + "<");
+    }
+
+    @Test
+    void initCommand_terraWithNoSlice_isRefusedAndWritesNothing(@TempDir Path tempDir) {
+        var project = tempDir.resolve("hello");
+
+        assertThat(new CommandLine(new InitCommand()).execute("--terra", "--no-slice", "--no-ai", project.toString())).isEqualTo(1);
+        assertThat(project).doesNotExist();
     }
 }

@@ -471,9 +471,10 @@ public interface AetherNode extends ManageableNode {
     /// in-JVM host records it and stops only that node (#1312).
     int EXIT_GOSSIP_KEY_DIVERGED = 1;
     /// Process exit code when this node's KV notification dispatcher failed (KVStore dispatcher design §3.2, owner
-    /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused. The node holds committed state
+    /// ruling 1): a handler or the delivery loop threw an `Error`, or a replay was refused; or when a voter-change
+    /// listener threw (#4775), on a core or a worker. The node holds committed state
     /// it can no longer deliver to its own components, so it stops instead of serving it. 70 is `EX_SOFTWARE` in
-    /// sysexits(3): an internal software failure; a restart re-syncs the node, and the FATAL line and thread dump name
+    /// sysexits(3): an internal software failure; the node is replaced under a new NodeId, and the FATAL line and thread dump name
     /// the handler. An in-JVM host records it and stops only that node.
     int EXIT_KV_DISPATCHER_FAILED = 70;
 
@@ -577,7 +578,7 @@ public interface AetherNode extends ManageableNode {
 
     private static Unit haltOnDispatcherFailure(String reason, Throwable cause, IntConsumer halt) {
         try {
-            LoggerFactory.getLogger(AetherNode.class).error("FATAL: the KV notification dispatcher failed ({}); halting with code {}",
+            LoggerFactory.getLogger(AetherNode.class).error("FATAL: the KV notification dispatcher or a voter-change listener failed ({}); halting with code {}",
                                                             reason,
                                                             EXIT_KV_DISPATCHER_FAILED,
                                                             cause);
@@ -595,7 +596,7 @@ public interface AetherNode extends ManageableNode {
     }
 
     private static Unit stopInJvm(String reason, Throwable cause, Runnable stopNode) {
-        LoggerFactory.getLogger(AetherNode.class).error("KV notification dispatcher failed ({}); stopping this node only",
+        LoggerFactory.getLogger(AetherNode.class).error("KV notification dispatcher or a voter-change listener failed ({}); stopping this node only",
                                                         reason,
                                                         cause);
         Thread.ofVirtual().name("kv-dispatcher-failed-stop").start(stopNode);
@@ -3885,6 +3886,7 @@ public interface AetherNode extends ManageableNode {
         metricsCollector.addPongListener(deploymentWiring.coreAnswer());
         var membershipJournalOut = MembershipAssembly.membershipJournal(new MembershipAssembly.MembershipJournalInputs(config,
                                                                                                                        delegateRouter,
+                                                                                                                       kvStore,
                                                                                                                        clusterNode,
                                                                                                                        hlcClock,
                                                                                                                        snapshotSource,

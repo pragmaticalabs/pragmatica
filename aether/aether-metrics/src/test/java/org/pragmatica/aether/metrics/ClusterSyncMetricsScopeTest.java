@@ -64,6 +64,19 @@ class ClusterSyncMetricsScopeTest {
             .singleElement().satisfies(item -> assertThat(((SourceMetricsBatch) item.message()).snapshots()).containsExactly(fresh));
     }
 
+    @Test
+    void departedWorkerIsNoPingRecipient() {
+        var network = new RecordingNetwork();
+        var collector = ClusterSyncCollector.clusterSyncCollector(SELF, network);
+        var context = context(network, collector);
+
+        collector.setDepartedWorkers(WORKER::equals);
+        assertThat(context.pingRecipients()).containsExactly(CORE);
+        context.broadcastPing(Epoch.epoch(0L, 1, 0), 1);
+        assertThat(network.pingsTo(WORKER)).isEmpty();
+        assertThat(network.pingsTo(CORE)).isNotEmpty().noneMatch(ClusterSyncPing::isObservationProbe);
+    }
+
     private void verifyCoverage(int producerCount) {
         var network = new RecordingNetwork();
         var collector = ClusterSyncCollector.clusterSyncCollector(SELF, network);

@@ -13,11 +13,13 @@ import picocli.CommandLine.TypeConversionException;
 /// absent option: read as one it would act on the active cluster context and send that cluster's stored key. It is
 /// refused while the arguments are parsed, so nothing is sent. The throw is picocli's converter contract.
 public class NonBlankTarget implements ITypeConverter<String> {
+    static final String REFUSAL = "a blank value names no cluster; give one or leave the option out (is a shell variable empty?)";
+
     @Override
     @SuppressWarnings("JBCT-EX-01")
     public String convert(String value) {
         if (Verify.Is.blank(value)) {
-            throw new TypeConversionException("a blank value names no cluster; give one or leave the option out (is a shell variable empty?)");
+            throw new TypeConversionException(REFUSAL);
         }
 
         return value;

@@ -22,7 +22,7 @@ jbct lint src/main/java            # Check JBCT compliance
 jbct check src/main/java           # Combined format-check + lint
 jbct score src/main/java           # Report violation density (violations per KLOC)
 jbct skeleton [--fields] [--json] <file>...  # Types and members with exact row/column ranges
-jbct init my-project               # Scaffold a project (Aether slice by default; --no-slice for plain)
+jbct init my-project               # Scaffold a project (Aether slice by default; --terra for Terra, built from source; --no-slice for plain)
 jbct verify-slice                  # Validate slice configuration
 jbct upgrade                       # Self-update to latest version
 ```

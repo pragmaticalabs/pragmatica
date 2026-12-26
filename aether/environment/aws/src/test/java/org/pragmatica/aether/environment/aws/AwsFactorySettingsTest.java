@@ -3,6 +3,7 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.environment.aws;
 
+import java.util.List;
 import java.util.Map;
 
 import org.pragmatica.aether.environment.CloudConfig;
@@ -32,8 +33,15 @@ class AwsFactorySettingsTest {
 
     @Test
     void absentAndBlankSettings_keepTheirDefaults() {
-        assertThat(created(create(Map.of(), Map.of(), Map.of())).loadBalancer().isPresent()).isFalse();
-        assertThat(created(create(Map.of(), Map.of(), Map.of("poll_interval_ms", "", "cluster_name", " "))).loadBalancer().isPresent()).isFalse();
+        for (var integration : List.of(created(create(Map.of(), Map.of(), Map.of())), created(create(Map.of(), Map.of(), Map.of("poll_interval_ms", "", "cluster_name", " "))))) {
+            assertThat(integration.loadBalancer().isPresent()).isFalse();
+            assertThat(integration.discovery().isPresent()).isFalse();
+        }
+    }
+
+    @Test
+    void aReadableClusterName_givesDiscovery() {
+        assertThat(created(create(Map.of(), Map.of(), Map.of("cluster_name", "prod", "poll_interval_ms", "15000"))).discovery().isPresent()).isTrue();
     }
 
     private static Result<EnvironmentIntegration> create(Map<String, String> compute, Map<String, String> balancer, Map<String, String> discovery) {

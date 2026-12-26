@@ -19,6 +19,7 @@ import javax.crypto.AEADBadTagException;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
@@ -76,9 +77,12 @@ class RetentionAgeLearningBoundsTest {
                                                            SegmentReader.segmentReader(setup.storage(), setup.index()),
                                                            () -> 0.9,
                                                            passes::incrementAndGet);
+        tier.holdReads();
+
         var first = enforcer.enforceNow();
         var second = enforcer.enforceNow();
 
+        tier.releaseReads();
         first.await();
         second.await();
         assertThat(passes.get()).as("one pass ran; the overlapping call joined it").isEqualTo(1);
@@ -230,11 +234,14 @@ class RetentionAgeLearningBoundsTest {
                                                            () -> 0.9,
                                                            passes::incrementAndGet);
 
+        tier.holdReads();
+
         var first = enforcer.enforceNow();
         var joined = enforcer.enforceNow();
+        var followUp = joined.flatMap(_ -> enforcer.enforceNow());
 
-        joined.flatMap(_ -> enforcer.enforceNow())
-              .await();
+        tier.releaseReads();
+        followUp.await();
         first.await();
 
         assertThat(passes.get()).as("the joiner's follow-up call ran a pass of its own").isEqualTo(2);
@@ -353,7 +360,8 @@ class RetentionAgeLearningBoundsTest {
 
     private record Setup(StorageInstance storage, SegmentIndex index, RetentionEnforcer enforcer) {}
 
-    /// A memory tier whose reads take a moment and are counted, with the peak number in flight at once.
+    /// A memory tier whose reads take a moment and are counted, with the peak number in flight at once. A test that
+    /// needs a pass to be still running holds the reads: the pass cannot end before they are released (#4848).
     private static final class CountingTier implements StorageTier {
         private final MemoryTier delegate = MemoryTier.memoryTier(64L * 1024 * 1024, TierLevel.MEMORY);
         final AtomicInteger reads = new AtomicInteger();
@@ -364,6 +372,17 @@ class RetentionAgeLearningBoundsTest {
         final AtomicReference<Option<Cause>> failWith = new AtomicReference<>(Option.none());
         final AtomicReference<Option<Cause>> failAlways = new AtomicReference<>(Option.none());
         final AtomicBoolean corruptReads = new AtomicBoolean();
+        private final AtomicReference<Promise<Unit>> readGate = new AtomicReference<>(Promise.unitPromise());
+
+        @Contract
+        void holdReads() {
+            readGate.set(Promise.promise());
+        }
+
+        @Contract
+        void releaseReads() {
+            readGate.get().succeed(Unit.unit());
+        }
 
         @Override
         public Promise<Option<byte[]>> get(BlockId id) {
@@ -388,9 +407,10 @@ class RetentionAgeLearningBoundsTest {
             reads.incrementAndGet();
             peak.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
 
-            return Promise.lift(Causes::fromThrowable, this::pause)
-                          .flatMap(_ -> delegate.get(id))
-                          .fold(this::released);
+            return readGate.get()
+                           .flatMap(_ -> Promise.lift(Causes::fromThrowable, this::pause))
+                           .flatMap(_ -> delegate.get(id))
+                           .fold(this::released);
         }
 
         /// Counted out as a DEPENDENT step, before whoever awaits the read sees it complete.

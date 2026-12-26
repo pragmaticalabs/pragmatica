@@ -197,6 +197,50 @@ class PersistenceAdderTest {
         assertThat(Files.readString(projectDir.resolve("pom.xml"))).contains("<artifactId>pg-codegen</artifactId>").contains("<scope>provided</scope>");
     }
 
+    /// #2793: a marker that shares its line with other text is no line start; the element goes in at the marker itself.
+    @Test
+    void addPersistence_pomWithSeveralElementsOnOneLine_getsTheElementsInTheRightPlaces() throws Exception {
+        var oneLine = pomAfterAddPersistence("one-line",
+                                             "<project><groupId>g</groupId><artifactId>one-line</artifactId>\n<build><annotationProcessorPaths></annotationProcessorPaths></build>\n<dependencies></dependencies>\n</project>");
+
+        assertThat(oneLine).containsPattern("<dependencies>\\s*<!--[^>]*-->\\s*<dependency>[\\s\\S]*</dependency>\\s*</dependencies>")
+                           .containsPattern("<annotationProcessorPaths>\\s*<path>[\\s\\S]*</path>\\s*</annotationProcessorPaths>");
+
+        var commentOnTheLine = pomAfterAddPersistence("comment",
+                                                      "<project><groupId>g</groupId><artifactId>comment</artifactId><dependencies>\n<dependency><artifactId>own</artifactId>\n</dependency> <!-- Testing -->\n</dependencies></project>");
+
+        assertThat(commentOnTheLine).containsPattern("<artifactId>own</artifactId>\\s*</dependency>\\s*<!--[^>]*-->\\s*<dependency>");
+    }
+
+    /// Each compiler configuration of a project needs the generator, not the first one alone.
+    @Test
+    void addPersistence_severalProcessorPaths_allGetTheGenerator() throws Exception {
+        var configuration = "<annotationProcessorPaths>\n    </annotationProcessorPaths>\n";
+        var pom = pomAfterAddPersistence("two-paths",
+                                         "<project><groupId>g</groupId><artifactId>two-paths</artifactId>\n" + configuration + configuration + "</project>");
+
+        assertThat(pom.split("<path>", -1)).hasSize(3);
+    }
+
+    /// A managed dependency is not a dependency of the project.
+    @Test
+    void addPersistence_dependencyManagement_isNotWhereTheDependencyGoes() throws Exception {
+        var pom = pomAfterAddPersistence("managed",
+                                         "<project><groupId>g</groupId><artifactId>managed</artifactId>\n<dependencyManagement>\n<dependencies>\n</dependencies>\n</dependencyManagement>\n<dependencies>\n</dependencies>\n</project>");
+
+        assertThat(pom).containsPattern("</dependencyManagement>\\s*<dependencies>[\\s\\S]*pg-codegen")
+                       .containsOnlyOnce("<artifactId>pg-codegen</artifactId>");
+    }
+
+    private String pomAfterAddPersistence(String name, String pom) throws Exception {
+        var projectDir = Files.createDirectories(tempDir.resolve(name));
+
+        Files.writeString(projectDir.resolve("pom.xml"), pom);
+        assertThat(PersistenceAdder.persistenceAdder(projectDir).flatMap(PersistenceAdder::addPersistence).isSuccess()).isTrue();
+
+        return Files.readString(projectDir.resolve("pom.xml"));
+    }
+
     private static void writeSlice(Path projectDir, String packageName, String name) throws Exception {
         var dir = projectDir.resolve("src/main/java").resolve(packageName.replace(".", "/"));
 
