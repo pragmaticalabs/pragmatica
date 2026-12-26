@@ -3729,8 +3729,9 @@ public final class SwimProtocol implements SwimMessageHandler {
         // because rebroadcasts at the same (state, incarnation) are exactly how
         // independent accusers reach this node. Deduped by NodeId inside the
         // suspicion; a no-op when no suspicion is active (the creating update arms
-        // it in notifySuspect instead).
-        if (update.state() == MemberState.SUSPECT) {
+        // it in notifySuspect instead). Only at the incarnation held: a higher one starts
+        // the suspicion anew below.
+        if (update.state() == MemberState.SUSPECT && update.incarnation() == existing.incarnation()) {
             accuser.onPresent(witness -> confirmSuspicion(update.nodeId(), witness));
         }
         // Tombstone gate (#231 oscillation): refuse a regression TOWARD ALIVE for a
@@ -3782,6 +3783,12 @@ public final class SwimProtocol implements SwimMessageHandler {
         // probed again, and unless it had acknowledged a drain (#4648) counted again, for one suspicion window.
         if (updated.state() == MemberState.ALIVE && updated.incarnation() > existing.incarnation()) {
             addMemberUpdate(updated);
+        }
+
+        // A suspect accused at a higher incarnation has refuted the older accusation in between, and this node missed it
+        // (#4798). So the older accusers, this node included, and the time passed say nothing about the newer incarnation.
+        if (existing.state() == MemberState.SUSPECT && updated.state() == MemberState.SUSPECT) {
+            beginSuspicion(updated.nodeId(), accuser);
         }
 
         notifyStateChange(existing, updated, accuser);
