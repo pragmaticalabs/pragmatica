@@ -45,6 +45,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
@@ -53,11 +54,13 @@ import io.netty.channel.nio.NioIoHandler;
 import io.netty.channel.socket.nio.NioDatagramChannel;
 import io.netty.handler.codec.quic.QuicChannel;
 import io.netty.handler.codec.quic.QuicClientCodecBuilder;
+import io.netty.handler.codec.quic.QuicConnectionCloseEvent;
 import io.netty.handler.codec.quic.QuicSslContext;
 import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.handler.codec.quic.QuicStreamType;
 import io.netty.resolver.DefaultNameResolver;
 import io.netty.resolver.NameResolver;
+import io.netty.util.AttributeKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.event.Level;
@@ -773,12 +776,34 @@ final class QuicClusterClientInstance implements QuicClusterClient {
                       .addListener(_ -> promise.succeed(unit()));
     }
 
-    /// Per-connection initializer (no-op for raw QUIC client).
+    /// Per-connection initializer: records how the peer closed the connection.
     private static class ClientConnectionInitializer extends ChannelInitializer<QuicChannel> {
         @Override
         @Contract
         protected void initChannel(QuicChannel ch) {
-        // No additional handlers needed for raw QUIC connections
+            ch.pipeline().addLast(new PeerCloseRecorder());
+        }
+    }
+
+    /// #4716: keeps the peer's close event on the channel. Netty fires it when the close frame is received and ends the
+    /// streams only when the connection has drained, so [ClientHelloHandler#channelInactive] finds it already there.
+    private static class PeerCloseRecorder extends ChannelInboundHandlerAdapter {
+        private static final AttributeKey<QuicConnectionCloseEvent> PEER_CLOSE = AttributeKey.valueOf("aether.quic.peerClose");
+
+        @Override
+        @Contract
+        public void userEventTriggered(ChannelHandlerContext ctx, Object event) throws Exception {
+            if (event instanceof QuicConnectionCloseEvent close) {
+                ctx.channel().attr(PEER_CLOSE).set(close);
+            }
+
+            super.userEventTriggered(ctx, event);
+        }
+
+        private static boolean refusedByAcceptor(QuicChannel channel) {
+            return option(channel.attr(PEER_CLOSE).get()).filter(QuicConnectionCloseEvent::isApplicationClose)
+                         .filter(close -> close.error() == QuicPeerConnection.REFUSED_CLOSE_CODE)
+                         .isPresent();
         }
     }
 
@@ -879,11 +904,17 @@ final class QuicClusterClientInstance implements QuicClusterClient {
         @Contract
         public void channelInactive(ChannelHandlerContext ctx) throws Exception {
             if (!helloReceived) {
-                promise.fail(QuicTransportError.ConnectFailed.FACTORY.apply(peerId.id(),
-                                                                            Causes.cause("the peer closed the connection before answering the Hello")));
+                promise.fail(closedBeforeHello());
             }
 
             super.channelInactive(ctx);
+        }
+
+        private QuicTransportError closedBeforeHello() {
+            return PeerCloseRecorder.refusedByAcceptor(quicChannel)
+                   ? QuicTransportError.RefusedByAcceptor.FACTORY.apply(peerId.id())
+                   : QuicTransportError.ConnectFailed.FACTORY.apply(peerId.id(),
+                                                                    Causes.cause("the peer closed the connection before answering the Hello"));
         }
 
         private void scheduleHelloTimeout(ChannelHandlerContext ctx) {

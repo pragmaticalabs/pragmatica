@@ -53,7 +53,7 @@ class QuicClusterStartFailureThreadsTest {
     private static final long LEAK_WINDOW_MS = 10_000L;
     private static final NodeId SELF = new NodeId("threads-self");
 
-    /// Mutations that redden it: drop `releaseOwnedGroupAfterFailedBind` from `handleBind`'s failure branch.
+    /// Mutations that redden it: drop `releaseOwnedGroup` from `handleBind`'s failure branch.
     @Test
     void failedStartOnHeldPort_leavesNoEventLoopThreadItCreated() throws Exception {
         var before = eventLoopThreads();
