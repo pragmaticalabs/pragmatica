@@ -662,7 +662,7 @@ class CapacityFenceTest {
         return new CapacityControlledLifecycle(base.delegate(), base.self(), base.store(), base.apply(), base.activeLeader(), base.limit(),
             base.initializing(), base.inventoried(), base.inventoryReconciling(), base.activeSources(), base.inventoryCursors(),
             base.undispatched(), base.dispatchStamps(), misses, base.unmatchedSince(), base.leading(), base.leadershipGeneration(),
-            base.monitor(), base.warningSink(), base.clock(), base.ceiling(), base.nanoClock(), base.applyTimeout());
+            base.monitor(), base.warningSink(), base.orderedDrains(), base.clock(), base.ceiling(), base.nanoClock(), base.applyTimeout());
     }
 
     /// Waits for the EVENT that decides the interleaving: `thread` is blocked (on a monitor) or has finished. A bounded poll of the
