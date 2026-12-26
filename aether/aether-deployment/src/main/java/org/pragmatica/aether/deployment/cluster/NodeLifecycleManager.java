@@ -145,7 +145,7 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
     /// A node that joins again while its EXTERNAL reservation is present is a new incarnation: its admission marker is bumped, so a [#releaseExternal] of
     /// the previous incarnation that read the marker earlier cannot commit and delete what the new incarnation holds. If that release committed first, the
     /// reservation is gone and the node is admitted again, as a new admission (an expected-absent reservation and, when counted, its slot); a node the
-    /// ledger cannot count again fails with [ReadmissionRefused]. A node with no EXTERNAL reservation succeeds. Never a provider call.
+    /// ledger cannot count again, or whose released reservation was DRAINED or DELETING, fails with [ReadmissionRefused]. A node with no EXTERNAL reservation succeeds. Never a provider call.
     default Promise<Unit> readmitExternal(NodeId nodeId) {
         return Promise.unitPromise();
     }
@@ -181,7 +181,7 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
         }
     }
 
-    /// The re-admission of a node that joined again was refused (the ledger cannot count its slot): the node is not admitted and is to be evicted.
+    /// The re-admission of a node that joined again was refused (the ledger cannot count its slot, or its record is final): the node is not admitted and is to be evicted.
     record ReadmissionRefused(String message) implements org.pragmatica.lang.Cause {}
 
     default Result<String> sourceBinding(SourceName source) {

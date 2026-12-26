@@ -1572,9 +1572,16 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     /// The release of the previous incarnation committed first: the node is a member with no reservation and no slot. It is admitted again, as a new
     /// admission (an expected-absent reservation and, when counted, its slot in the ledger), keeping the invariant that the ledger counts the live
-    /// reservations. A counted reservation the ledger cannot count again is a REFUSAL. The node has joined, so its new reservation is ADMITTED,
-    /// whatever the released one said.
+    /// reservations. A counted reservation the ledger cannot count again is a REFUSAL, and so is a released reservation that was DRAINED or DELETING:
+    /// both are final for this node id, and the machine comes back under a new one. Otherwise the node has joined, so its new reservation is ADMITTED.
     private Promise<Unit> admitAgain(NodeId node, CapacityReservationValue released) {
+        return switch (released.admission()) {
+            case DRAINED, DELETING -> new ReadmissionRefused("The released reservation of " + node.id() + " was " + released.admission() + ", which is final for this node id").promise();
+            case NOT_ADMITTED, ADMITTED, KEPT, UNKNOWN -> admitAsNew(node, released);
+        };
+    }
+
+    private Promise<Unit> admitAsNew(NodeId node, CapacityReservationValue released) {
         var reservation = records().create(node, released.withAdmission(AdmissionState.ADMITTED));
         var bump = bumpMarker(node, marker(node));
         var counted = !UNCOUNTED_BINDING.equals(released.sourceBinding());
