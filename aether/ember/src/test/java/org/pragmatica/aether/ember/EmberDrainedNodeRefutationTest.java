@@ -52,8 +52,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// both others until both suspect it, then healed towards the follower alone. A gone core is suspected by the leader without help, because the
 /// leader drops its connection, so only the link between the two is cut. Either way, what the leader learns comes through the follower.
 ///
-/// **The drain without a cut.** `longDrainWithoutCut_drainEndsByItself` cuts nothing: every core reaches every other one, and the request
-/// is answered shortly before the grace period ends. Nothing but the drain itself may end the core (#4761).
+/// **The drain the leader cannot see.** `drainOfACoreCutFromBothOthers_isNotStopped` cuts the draining core from both others and does not
+/// heal: the leader loses every sign of life of a core that still runs its drain. It must not stop that core; the drain ends by itself
+/// (#4761). The cut is from both, because through the follower alone the leader would learn that the core is alive.
 ///
 /// **What the refutation tests do not show.** Both also pass without the relay line. No run reached the state where the line changes the
 /// outcome, the leader's SWIM holding the core FAULTY: the leader saw only SUSPECT or ALIVE. That case is not covered by a cluster
@@ -81,10 +82,6 @@ class EmberDrainedNodeRefutationTest {
     private static final Duration EXIT_DEADLINE = Duration.ofSeconds(90);
     /// SWIM detection (about 16 s) and the eviction backstop (15 s) with margin for a loaded host.
     private static final Duration GONE_DEADLINE = Duration.ofSeconds(150);
-
-    /// Longer than the eviction backstop (15 s) and two reap re-checks (5 s each), shorter than the drain grace (30 s). Counted from the
-    /// moment the leader holds the draining core as leaving, a second or two into the drain.
-    private static final Duration LONG_REQUEST = Duration.ofSeconds(26);
 
     private static final String HELD = "held as ordered";
 
@@ -120,18 +117,10 @@ class EmberDrainedNodeRefutationTest {
 
     @Test
     @Timeout(480)
-    void longDrainWithoutCut_drainEndsByItself() {
-        var scene = drainingScene("Departing", "drlong");
-        var answerAt = System.nanoTime() + LONG_REQUEST.toNanos();
+    void drainOfACoreCutFromBothOthers_isNotStopped() {
+        var scene = drainingScene("Departing", "drcut");
 
-        awaitTrue(scene,
-                  "the request is due for its answer, or the core is gone",
-                  EXIT_DEADLINE,
-                  () -> System.nanoTime() - answerAt >= 0 || scene.hasExited());
-        assertThat(scene.isStoppedWhileDraining()).as("the core was stopped with its request still in flight:%n%s", scene.text())
-                  .isFalse();
-        scene.inFlight().exit();
-        scene.note("request answered");
+        scene.cutFromBoth();
         exitedByItself(scene);
     }
 
@@ -249,10 +238,6 @@ class EmberDrainedNodeRefutationTest {
         boolean hasExited() {
             return running.getNode(drained.self().id())
                           .isEmpty();
-        }
-
-        boolean isStoppedWhileDraining() {
-            return hasExited() && drain.state() == DrainState.DRAINING;
         }
 
         boolean isGoneAtLeader() {
