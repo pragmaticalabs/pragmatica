@@ -2205,8 +2205,7 @@ aether cluster delete-machine core-2 --confirm-data-loss
 | `--confirm-data-loss` | Confirm that the disk of the machine is deleted with it (required; it overrides no refusal) |
 
 The leader refuses while the node is a member, shows life or has an open drain, and for a node an operator started. Remove the machine of such a node where
-it was started: its reservation ends when the leader sees the node leave, or, when the node is reported as an unconfirmed termination, with
-`aether cluster clear-unconfirmed <node> --instance unknown --force` once the machine is gone. The output says whether the machine is
+it was started; its place becomes free when the node has left. The output says whether the machine is
 deleted, or the provider was asked and does not show it gone yet: then repeat the command. Exit codes: 0 deleted or asked, 3 no machine on record for the
 node, 1 any other refusal or failure, 2 a missing `--confirm-data-loss`.
 

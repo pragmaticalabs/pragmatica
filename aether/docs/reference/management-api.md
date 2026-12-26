@@ -5088,9 +5088,7 @@ it was gone before the request). `DELETING`: the provider was asked and does not
 still knows the recorded one; the reservation is kept. Repeat the request to finish: it goes on from the recorded state, also after a leader change.
 Each answered delete raises `node-machine-delete` (INFO) naming the node, the authenticated operator and the state.
 
-A machine an operator started is not the cluster's and is refused with `409`: remove it where it was started. Its reservation ends when the leader sees the
-node leave. If returning it fails, the node is reported as an unconfirmed termination; once the machine is gone,
-`aether cluster clear-unconfirmed <node> --instance unknown --force` ends the reservation.
+A machine an operator started is not the cluster's and is refused with `409`: remove it where it was started. Its place becomes free when the node has left.
 
 A node that comes back after `DELETING` is recorded keeps its machine and is not admitted; stop it and repeat the request.
 

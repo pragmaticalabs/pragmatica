@@ -174,14 +174,13 @@ class ClusterTopologyManagerDeleteMachineTest {
     }
 
     @Test
-    void deleteMachine_ofAMachineTheClusterDidNotCreate_saysWhereToRemoveIt_andWhatEndsItsReservation() {
+    void deleteMachine_ofAMachineTheClusterDidNotCreate_saysWhereToRemoveIt_andWhenItsPlaceIsFree() {
         seed(RESERVATION_KEY, Option.none(), reservationValue("", AdmissionState.ADMITTED));
 
         delete().onSuccess(done -> Assertions.fail("not refused: " + done))
                 .onFailure(cause -> assertThat(cause.message()).contains("the cluster did not create it")
                                                                .contains("Remove it where it was started")
-                                                               .contains("Its reservation ends when the leader sees the node leave")
-                                                               .contains("aether cluster clear-unconfirmed <node> --instance unknown --force"));
+                                                               .contains("its place becomes free when the node has left"));
     }
 
     @Test
