@@ -171,6 +171,20 @@ class UsageErrorsTest {
         assertThat(run("", "--config", " ", "status").output()).contains("'--config'", "a blank value names no cluster");
     }
 
+    /// The parser accepts this line; the session refuses it.
+    @Test
+    void sessionLineWithConfig_isRefusedWithoutItsValue() throws IOException {
+        for (var args : List.of(List.of("--config", TYPED, "status"),
+                                List.of("--config=" + TYPED, "status"),
+                                List.of("cluster", "list-keys", "--config", TYPED),
+                                List.of(fileOf(FILES.size(), List.of("--config", TYPED)), "status"))) {
+            assertThat(session(args.toArray(String[]::new))).contains("--config is read only when a session is started",
+                                                                      "Nothing was changed and nothing was sent",
+                                                                      "leave the session")
+                                                            .doesNotContain(TYPED);
+        }
+    }
+
     @Test
     void unreadableArgumentFile_isCountedNotNamed() throws IOException {
         var directory = "@" + Files.createDirectories(home.resolve(TYPED));
