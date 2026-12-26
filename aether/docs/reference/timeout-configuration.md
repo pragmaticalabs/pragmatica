@@ -265,10 +265,10 @@ period (1s)  ──> probe_timeout (500ms) ──> SUSPECT ──> suspect_timeo
 
 Every `period`, each node probes one random peer. If the direct probe fails within `probe_timeout`, indirect probes are sent through K other nodes. If all probes fail, the target enters SUSPECT state. When the suspicion window ends, the observer declares the node FAULTY only with enough evidence; `suspect_timeout` is the base of that window, which grows with the cluster size and shrinks as more nodes accuse the same peer. For a peer that was healthy before, enough evidence is one of:
 
-- two different nodes whose own probes of the peer failed (the observer counts as one of them). If the observer's transport also reports the peer lost or unresponsive, the window is 3 s;
+- two different nodes whose own probes of the peer failed (the observer can count as one of them). If the observer's transport also reports the peer lost or unresponsive, the window is 3 s;
 - the observer's own failed probe together with its transport reporting the peer lost or unresponsive. This is one observer only, so its window is not shortened to 3 s. It lets the last two nodes reach a verdict.
 
-Without that evidence the node stays SUSPECT and is probed on.
+Without that evidence the node stays SUSPECT and is probed on. A lost link counts as evidence for as long as it is down, but it shortens the window only until the peer's first sign of life. These rules cover a suspicion that runs out at the observer itself; a process replaced under the same node id is declared FAULTY at once.
 
 A node decides about itself sooner: a core stops counting a voter toward its own majority once its own probe of that voter failed, its transport reports the voter lost or unresponsive, and the suspicion is 3 s old. This changes no member state and is not gossiped; an answer from the voter or the restored link ends it.
 
