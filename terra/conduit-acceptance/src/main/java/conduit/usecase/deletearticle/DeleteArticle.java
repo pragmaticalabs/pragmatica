@@ -13,7 +13,7 @@ import conduit.domain.Caller;
 import conduit.domain.ConduitError.NotFound;
 import conduit.domain.Slug;
 import conduit.persistence.ArticlePersistenceFactory;
-import conduit.persistence.Transaction;
+import conduit.io.persistence.Transaction;
 import conduit.shared.Ownership;
 
 

@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.pragmatica.dht.DHTRebalancerTest.Reply;
 import org.pragmatica.dht.DHTRebalancerTest.ScriptedNetwork;
+import org.pragmatica.lang.utils.Time;
 
 import java.util.Set;
 
@@ -51,13 +52,30 @@ class DepartureSendTimeoutTest {
         node.putLocal(k, value("payload")).await();
         var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
         network.probeSendsHang();
-        var started = System.nanoTime();
+        var started = Time.nanos();
         var direct = direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
-        var elapsedMs = (System.nanoTime() - started) / 1_000_000;
+        var elapsedMs = (Time.nanos() - started) / 1_000_000;
 
         assertThat(network.ackedKeys()).as("control: the page was acked").hasSize(1);
         assertThat(network.probes()).as("control: the exit and the deadline probe round both sent a probe").hasSizeGreaterThanOrEqualTo(2);
         assertThat(direct.report().owed()).as("no probe passed: the acked key is not confirmed").isEqualTo(1);
         assertThat(elapsedMs).as("the run closed near its deadline").isLessThan(WINDOW_MS + 10 * RESEND_MS);
+    }
+
+    /// #2073: a departure push frame buffered for a disconnected target must expire with the window the run has left, not sit
+    /// until the transport's cap.
+    @Test
+    @Timeout(20)
+    void everyPushAndProbe_carriesAnOfflineTtlWithinTheWindow() {
+        var ring = fiveNodeRing();
+        var node = dhtNode(LOCAL, memoryStorageEngine(), ring, RF1);
+        node.putLocal(soleKey(ring, "st"), value("payload")).await();
+        var network = ScriptedNetwork.scripted((_, _) -> Reply.ACK);
+
+        direct(node, network, WINDOW_MS, RESEND_MS, Set::of);
+
+        assertThat(network.offlineTtls()).as("the page and the probe").hasSizeGreaterThanOrEqualTo(2)
+                                         .allSatisfy(ttl -> assertThat(ttl.millis()).isLessThanOrEqualTo(WINDOW_MS));
+        assertThat(network.offlineTtls()).hasSize(network.sends().size() + network.probes().size());
     }
 }

@@ -10,13 +10,14 @@ import java.lang.annotation.Target;
 
 
 /// Marks a value stored as a JSON document in a `json` or `jsonb` column. The generated factory encodes and
-/// decodes it with a generated JSON codec; the declared type must be a record or an enum the codec generator
-/// supports, otherwise compilation fails with the generator's reason.
+/// decodes it with a generated JSON codec; the declared type must be a record, an enum, a `List` or a
+/// `Map<String, V>`, holding only what the codec generator supports, otherwise compilation fails with the reason.
+/// A decoded `List`, `Set` or `Map` is unmodifiable, and a JSON `null` element or document fails the read.
 ///
 /// The marker is needed only where the schema cannot tell: where it knows the column is json/jsonb (a CRUD row
 /// record or condition param, a `@Query` param the SQL syntax tree pairs with the column: an `INSERT` value, a `SET`
-/// item or a comparison with the column; a record expanded into `VALUES (:record)` / `SET :record`), a record or enum,
-/// or `Option` of one, is a document without it. It stays required for `@Query` results and for params, a record bound
+/// item or a comparison with the column; a record expanded into `VALUES (:record)` / `SET :record`), a record, enum, `List` or
+/// `Map`, or `Option` of one, is a document without it. It stays required for `@Query` results and for params, a record bound
 /// whole instead of expanded included, that the tree does not pair with a known json/jsonb column: operands of `@>`,
 /// function arguments, other expressions.
 ///

@@ -30,6 +30,7 @@ import org.pragmatica.aether.environment.InstanceId;
 import org.pragmatica.aether.environment.InstanceInfo;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
+import org.pragmatica.aether.environment.PlacementHint;
 import org.pragmatica.aether.environment.ProvisionRequest;
 import org.pragmatica.aether.environment.ProvisionSpec;
 import org.pragmatica.aether.environment.ProvisionedNode;
@@ -77,8 +78,8 @@ import static org.pragmatica.lang.Result.success;
 class BootstrapPhaseProvisionLedgerTest {
 
     /// #994 verification NOTE-7 — the cluster name carries a per-JVM random suffix, and `@AfterEach`
-    /// removes the DIRECTORY as well as the state file. `AETHER_DIR` is an interface constant resolved from
-    /// `user.home`, so these tests genuinely write the owner's home; with a fixed name, two concurrent
+    /// removes the DIRECTORY as well as the state file. `aetherDir()` resolves under
+    /// `user.home` here, so these tests genuinely write the owner's home; with a fixed name, two concurrent
     /// `aether/cli` reactors — the normal arrangement in this workspace, with nine working trees — share one
     /// path and one test's `@BeforeEach` delete races the other's write. Same class as #939's fixed port.
     /// Mirrors `BootstrapStatePersistencePermissionsTest`, which already had this shape.
@@ -121,7 +122,7 @@ class BootstrapPhaseProvisionLedgerTest {
         var _ = BootstrapStatePersistence.delete(CLUSTER_NAME);
 
         try {
-            Files.deleteIfExists(BootstrapStatePersistence.AETHER_DIR.resolve(CLUSTER_NAME.value()));
+            Files.deleteIfExists(BootstrapStatePersistence.aetherDir().resolve(CLUSTER_NAME.value()));
         } catch (DirectoryNotEmptyException _) {
             // Something else is in there — not this test's to remove.
         }
@@ -177,12 +178,16 @@ class BootstrapPhaseProvisionLedgerTest {
     }
 
     private static SourceProfile cloudSource() {
+        return cloudSource(Option.empty(), Option.empty());
+    }
+
+    private static SourceProfile cloudSource(Option<String> zone, Option<String> instanceType) {
         return SourceProfile.sourceProfile(SOURCE,
                                            SourceType.CLOUD,
                                            Option.some(CloudProviderName.HETZNER),
                                            Option.some("resolved-token-value"),
                                            Option.some("eu-central"),
-                                           Option.empty(),
+                                           zone,
                                            Option.empty(),
                                            Option.empty(),
                                            Option.empty(),
@@ -193,7 +198,7 @@ class BootstrapPhaseProvisionLedgerTest {
                                            Map.of(NodeRole.CORE,
                                                   RoleSubTable.roleSubTable(Option.some(3),
                                                                             Option.empty(),
-                                                                            Option.empty(),
+                                                                            instanceType,
                                                                             "default")),
                                            List.of());
     }
@@ -537,6 +542,57 @@ class BootstrapPhaseProvisionLedgerTest {
         }
     }
 
+    /// What one cloud node's provider is actually asked for: the planned identity (#1027), the role's size, the pool and the zone.
+    /// Driven through `provisionCloudRoleGroup`, the function `provisionCloudWithCompute` calls, down to the provider.
+    @Nested
+    class CloudSpecReachesTheProvider {
+
+        private ProvisionSpec specFor(SourceProfile source) {
+            seedFirewallOnlyLedger();
+            var compute = new QuotaLimitedCompute(1);
+
+            var result = BootstrapPhaseProvision.provisionCloudRoleGroup(compute,
+                                                                         contextFor(source),
+                                                                         SOURCE,
+                                                                         NodeRole.CORE,
+                                                                         1,
+                                                                         source,
+                                                                         CLUSTER_NAME,
+                                                                         0);
+
+            assertTrue(result.isSuccess(), () -> "precondition: the node is created: " + result);
+
+            return compute.provisioned.getFirst();
+        }
+
+        @Test
+        void provisionCloudRoleGroup_asksForThePlannedIdentitySizePoolAndZone() {
+            var spec = specFor(cloudSource(Option.some("fsn1"), Option.some("cx32")));
+
+            assertEquals(Option.some(SOURCE.value() + "-core-0"), spec.context().nodeId());
+            assertEquals(Option.some(CLUSTER_NAME), spec.context().clusterName());
+            assertEquals(SOURCE, spec.context().sourceName());
+            assertEquals("core", spec.context().role());
+            assertEquals("cx32", spec.instanceSize());
+            assertEquals("core", spec.pool());
+            assertEquals(Option.some(PlacementHint.zoneHint("fsn1")), spec.placement());
+        }
+
+        @Test
+        void provisionCloudRoleGroup_omitsThePlacement_whenTheSourceNamesNoZone() {
+            var spec = specFor(cloudSource());
+
+            assertTrue(spec.placement().isEmpty(), () -> "no zone, no placement hint: " + spec.placement());
+        }
+
+        @Test
+        void provisionCloudRoleGroup_omitsThePlacement_whenTheSourceZoneIsDefault() {
+            var spec = specFor(cloudSource(Option.some("default"), Option.empty()));
+
+            assertTrue(spec.placement().isEmpty(), () -> "the default zone is no placement hint: " + spec.placement());
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // #994 verification finding SF-1 — the ledger is the only record of money-bearing resources, so every
     // way a write or a read can fail has to be AUDIBLE, and an unreadable ledger must never be overwritten.
@@ -695,7 +751,7 @@ class BootstrapPhaseProvisionLedgerTest {
                        "the save itself must succeed over an unparseable file");
             assertTrue(BootstrapStatePersistence.read(CLUSTER_NAME).isSuccess(),
                        "and the result must parse — a partial overwrite would leave the tail of the old file");
-            try (var entries = Files.list(BootstrapStatePersistence.AETHER_DIR.resolve(CLUSTER_NAME.value()))) {
+            try (var entries = Files.list(BootstrapStatePersistence.aetherDir().resolve(CLUSTER_NAME.value()))) {
                 assertTrue(entries.noneMatch(entry -> entry.getFileName().toString().endsWith(".tmp")),
                            "and the temp file must not be left beside the real one");
             }

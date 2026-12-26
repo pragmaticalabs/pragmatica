@@ -7,16 +7,20 @@ package org.pragmatica.aether.node;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.pragmatica.aether.config.StorageConfig;
 import org.pragmatica.aether.config.StreamingConfig;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.storage.AnchorRetention;
 import org.pragmatica.storage.DegradeReporter;
+import org.pragmatica.storage.EncryptingStorageTier;
 import org.pragmatica.storage.MountClaim;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.storage.ReadinessState;
@@ -28,8 +32,11 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.invocation.InvocationOnMock;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mockStatic;
 
 /// A0b storage boot and degrade hygiene: what `StorageFactory` does when a disk tier cannot open (an operator-written
 /// `disk_path` refuses the boot, a tier the node placed degrades loudly), when a second node meets a held mount, when the
@@ -88,15 +95,6 @@ class StorageBootHygieneTest {
         return raised.stream().filter(warning -> !warning.subject().startsWith("barrier-")).toList();
     }
 
-    private void awaitRaised(int count) throws InterruptedException {
-        var deadline = System.nanoTime() + 5_000_000_000L;
-
-        while (raised.size() < count && System.nanoTime() < deadline) {
-            Thread.sleep(10);
-        }
-        assertThat(raised).as("operator warnings handed to the sink within 5 s").hasSizeGreaterThanOrEqualTo(count);
-    }
-
     /// Waits for `count` warnings of `code` for `subject`: a sink that was bound late is first offered the conditions already
     /// open, so the size of everything raised says nothing about whether THIS warning has arrived.
     private void awaitRaisedOf(OperatorWarningCode code, String subject, int count) throws InterruptedException {
@@ -129,7 +127,8 @@ class StorageBootHygieneTest {
 
         setups.get("artifacts").degrade().bind(sink);
         setups.get("content").degrade().bind(sink);
-        awaitRaised(2);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts", 1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content", 1);
 
         assertThat(setups).containsKeys("artifacts", "content");
         assertThat(setups.get("artifacts").degrade().isDegraded(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE)).isTrue();
@@ -145,7 +144,8 @@ class StorageBootHygieneTest {
         var setups = boot(Map.of(), NODE).unwrap();
 
         StorageFactory.bindOperatorWarnings(setups, sink);
-        awaitRaised(2);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts", 1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content", 1);
 
         assertThat(raisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts")).isEqualTo(1);
         assertThat(raisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content")).isEqualTo(1);
@@ -174,7 +174,7 @@ class StorageBootHygieneTest {
                                                                                     Option.none())).unwrap();
 
         setups.get("streams").degrade().bind(sink);
-        awaitRaised(1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "streams", 1);
 
         assertThat(raisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "streams")).isEqualTo(1);
     }
@@ -323,7 +323,8 @@ class StorageBootHygieneTest {
         var setups = boot(Map.of(), NODE).unwrap();
         setups.get("artifacts").degrade().bind(sink);
         setups.get("content").degrade().bind(sink);
-        awaitRaised(2);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "artifacts", 1);
+        awaitRaisedOf(OperatorWarningCode.STORAGE_DISK_TIER_UNAVAILABLE, "content", 1);
         raised.clear();
 
         StorageFactory.activateNodeMaintenance(setups).onFailure(cause -> org.junit.jupiter.api.Assertions.fail(cause.message()));
@@ -432,6 +433,77 @@ class StorageBootHygieneTest {
         assertThat(boot(Map.of("again", configAt(tempDir.resolve("first"))), "node-3").isSuccess())
             .as("the first instance's mount was given back when the boot was refused").isTrue();
         other.values().forEach(setup -> setup.instance().shutdown());
+    }
+
+    /// #3923: the second instance throws after its tier took the claim, while its setup is assembled.
+    @Test
+    void bootThrownOutOfALaterInstance_releasesItsClaimAndThoseOfTheEarlierOnes() {
+        var configs = new java.util.LinkedHashMap<String, StorageConfig>();
+        var first = configAt(tempDir.resolve("first"));
+        var second = configAt(tempDir.resolve("second"));
+        var calls = new AtomicInteger();
+
+        configs.put("first", first);
+        configs.put("second", second);
+
+        try (var _ = mockStatic(AnchorRetention.class, invocation -> throwingOnTheSecond(calls, invocation))) {
+            assertThatThrownBy(() -> boot(configs, "node-1")).hasMessage("thrown while building");
+        }
+
+        assertClaimGivenBack(first);
+        assertClaimGivenBack(second);
+    }
+
+    /// #3923: the throw comes between the claim and the tier list, so no list holds the tier yet.
+    @Test
+    void bootThrownOutOfTheEncryptionGuard_releasesTheClaim() {
+        var vault = configAt(tempDir.resolve("vault"));
+
+        try (var _ = mockStatic(EncryptingStorageTier.class, _ -> {
+            throw new IllegalStateException("thrown while building");
+        })) {
+            assertThatThrownBy(() -> boot(Map.of("vault", vault), "node-1")).hasMessage("thrown while building");
+        }
+
+        assertClaimGivenBack(vault);
+    }
+
+    /// #3923: the boot decision production makes builds the streams instance last, so its throw finds the configured ones built.
+    @Test
+    void bootThrownOutOfTheStreamsArm_releasesTheClaimsOfTheConfiguredInstances() {
+        var vault = configAt(tempDir.resolve("vault"));
+        var configs = Map.of("vault", vault, "artifacts", configAt(tempDir.resolve("artifacts")));
+        var request = new StorageFactory.StreamSetupRequest(Option.none(), tempDir.resolve("streams"), NODE, Option.none());
+
+        try (var _ = mockStatic(EncryptingStorageTier.class, StorageBootHygieneTest::throwingForStreams)) {
+            assertThatThrownBy(() -> StorageFactory.createAll(configs, NODE, Option.none(), Option.none(), request)).hasMessage("thrown while building");
+        }
+
+        assertClaimGivenBack(vault);
+    }
+
+    /// The claim file outlives the claim, so its presence shows that the instance had taken the mount that is free now.
+    private static void assertClaimGivenBack(StorageConfig config) {
+        var mount = Path.of(config.diskPath());
+
+        assertThat(mount.resolve(MountClaim.CLAIM_FILE)).as("control: the instance had claimed its mount").isRegularFile();
+        assertThat(MountClaim.claim(mount, "node-2").isSuccess()).as("the claim on %s was given back", mount).isTrue();
+    }
+
+    private static Object throwingForStreams(InvocationOnMock invocation) throws Throwable {
+        if (Arrays.asList(invocation.getArguments()).contains("streams")) {
+            throw new IllegalStateException("thrown while building");
+        }
+
+        return invocation.callRealMethod();
+    }
+
+    private static Object throwingOnTheSecond(AtomicInteger calls, InvocationOnMock invocation) throws Throwable {
+        if (calls.incrementAndGet() == 2) {
+            throw new IllegalStateException("thrown while building");
+        }
+
+        return invocation.callRealMethod();
     }
 
     @Test

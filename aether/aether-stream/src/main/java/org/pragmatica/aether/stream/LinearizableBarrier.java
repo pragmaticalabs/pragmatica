@@ -9,6 +9,7 @@ import java.util.function.Function;
 
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamPartitionOwnershipKey;
+import org.pragmatica.aether.slice.kvstore.CoalescedRounds;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
@@ -39,21 +40,19 @@ public interface LinearizableBarrier {
 
     /// The production `no-op-round` mechanism: submit a [KVCommand.Noop] through the cluster apply
     /// path (which resolves only after the batch is committed AND applied to THIS node's state
-    /// machine), bound the wait by the read timeout budget, and rename an expiry to the domain-named
-    /// [StreamError.LinearizableRoundTimeout]. The `Noop` carries the arc's
-    /// [StreamPartitionOwnershipKey] so concurrent barriers on the same arc share one round via the
-    /// content-derived batch id; the applier ignores the key.
+    /// machine), bound each round by `timeout`, and rename an expiry to the domain-named
+    /// [StreamError.LinearizableRoundTimeout]. Concurrent barriers on one arc share a round that is not
+    /// submitted yet, never one in flight ([CoalescedRounds]), so a caller waits for at most two rounds.
     static LinearizableBarrier noOpRound(Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                          TimeSpan timeout) {
-        return (streamName, partition) -> applier.apply(barrierCommand(streamName, partition))
-                                                 .timeout(timeout)
-                                                 .mapToUnit()
-                                                 .mapError(cause -> toRoundCause(cause, streamName, partition));
+        return noOpRound(CoalescedRounds.coalescedRounds(applier, timeout));
     }
 
-    private static List<KVCommand<AetherKey>> barrierCommand(String streamName, int partition) {
-        return List.of(new KVCommand.Noop<AetherKey>(StreamPartitionOwnershipKey.streamPartitionOwnershipKey(streamName,
-                                                                                                             partition)));
+    /// As above, over rounds shared with the node's other barriers.
+    static LinearizableBarrier noOpRound(CoalescedRounds rounds) {
+        return (streamName, partition) -> rounds.awaitRound(StreamPartitionOwnershipKey.streamPartitionOwnershipKey(streamName,
+                                                                                                                    partition))
+                                                .mapError(cause -> toRoundCause(cause, streamName, partition));
     }
 
     private static Cause toRoundCause(Cause cause, String streamName, int partition) {

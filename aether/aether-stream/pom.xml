@@ -21,6 +21,12 @@
         </license>
     </licenses>
 
+    <properties>
+        <!-- Surefire forks (separate JVMs, each running whole test classes) for this module's unit suite. One here; CI passes
+             -Daether.test.forks, shared with aether/node, to shorten the module's test group. -->
+        <aether.test.forks>1</aether.test.forks>
+    </properties>
+
     <dependencies>
         <!-- Internal -->
         <dependency>
@@ -71,6 +77,11 @@
             <artifactId>junit-jupiter-api</artifactId>
         </dependency>
         <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter-params</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.assertj</groupId>
             <artifactId>assertj-core</artifactId>
         </dependency>
@@ -105,6 +116,14 @@
                     <compilerArgs combine.children="append">
                         <arg>-Acodec.registry.suffix=Stream</arg>
                     </compilerArgs>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <forkCount>${aether.test.forks}</forkCount>
+                    <reuseForks>true</reuseForks>
                 </configuration>
             </plugin>
         </plugins>

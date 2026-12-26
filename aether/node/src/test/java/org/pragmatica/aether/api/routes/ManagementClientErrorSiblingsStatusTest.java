@@ -20,7 +20,6 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.TopologyEntry;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
@@ -79,18 +78,6 @@ class ManagementClientErrorSiblingsStatusTest {
 
         assertThat(statusOf(routes.routes(), ManagementRoute.SLICE_SCALE, List.of(), body, Map.of()))
             .isEqualTo(HttpStatus.CONFLICT);
-    }
-
-    @Test
-    void abTestGet_answers404_whenTheTestIsUnknown() {
-        var manager = mock(AbTestManager.class);
-
-        when(manager.getTest(org.mockito.ArgumentMatchers.any())).thenReturn(Option.none());
-
-        var routes = AbTestRoutes.abTestRoutes(() -> node(Map.of("abTestManager", manager)));
-
-        assertThat(statusOf(routes.routes(), ManagementRoute.AB_TEST_GET, List.of("no-such-test"), null, Map.of()))
-            .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test

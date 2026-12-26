@@ -42,6 +42,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.StreamPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamPartitionOwnershipValue;
+import org.pragmatica.aether.slice.kvstore.CoalescedRounds;
 import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.replication.ReplicaRegistry;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
@@ -132,6 +133,7 @@ public sealed interface EntityAssembly {
                                ClusterSyncCollector metricsCollector,
                                BooleanSupplier isLeaderSupplier,
                                Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
+                               CoalescedRounds linearizableRounds,
                                AtomicReference<ReplicaSetController> clusterEventsControllerRef,
                                OperatorWarningSink operatorWarningSink,
                                ArrayList<MessageRouter.Entry<?>> allEntries,
@@ -158,6 +160,7 @@ public sealed interface EntityAssembly {
         var metricsCollector = in.metricsCollector();
         var isLeaderSupplier = in.isLeaderSupplier();
         var clusterCommandApplier = in.clusterCommandApplier();
+        var linearizableRounds = in.linearizableRounds();
         var clusterEventsControllerRef = in.clusterEventsControllerRef();
         var operatorWarningSink = in.operatorWarningSink();
         var allEntries = in.allEntries();
@@ -243,8 +246,7 @@ public sealed interface EntityAssembly {
                                  ownershipEpochHighWater,
                                  entityOwnershipReconciler,
                                  streamingConfig.readLinearization() == ReadLinearizationMode.NO_OP_ROUND
-                                 ? Option.some(EntityLinearizableBarrier.noOpRound(clusterCommandApplier,
-                                                                                   streamingConfig.readForwardTimeout()))
+                                 ? Option.some(EntityLinearizableBarrier.noOpRound(linearizableRounds))
                                  : Option.none(),
                                  entityLogSubstrate,
                                  entityCheckpointDriver,

@@ -39,7 +39,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeRoutesValue.RouteEntry;
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.http.routing.Handler;
 import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.http.routing.Route;
@@ -209,13 +211,24 @@ public interface HttpRoutePublisher {
     static HttpRoutePublisher httpRoutePublisher(NodeId selfNodeId,
                                                  ClusterNode<KVCommand<AetherKey>> cluster,
                                                  RouteMountMode mountMode) {
-        return new HttpRoutePublisherImpl(selfNodeId, cluster, mountMode);
+        return httpRoutePublisher(selfNodeId,
+                                  cluster,
+                                  mountMode,
+                                  HttpRoutePublisherImpl.DEFAULT_CONSENSUS_OPERATION_TIMEOUT);
+    }
+
+    /// As above with the bound on one consensus submission attempt supplied, so that a test need not wait out the default.
+    static HttpRoutePublisher httpRoutePublisher(NodeId selfNodeId,
+                                                 ClusterNode<KVCommand<AetherKey>> cluster,
+                                                 RouteMountMode mountMode,
+                                                 TimeSpan consensusOperationTimeout) {
+        return new HttpRoutePublisherImpl(selfNodeId, cluster, mountMode, consensusOperationTimeout);
     }
 }
 
 class HttpRoutePublisherImpl implements HttpRoutePublisher {
     private static final Logger log = LoggerFactory.getLogger(HttpRoutePublisherImpl.class);
-    private static final TimeSpan CONSENSUS_OPERATION_TIMEOUT = TimeSpan.timeSpan(30).seconds();
+    static final TimeSpan DEFAULT_CONSENSUS_OPERATION_TIMEOUT = TimeSpan.timeSpan(30).seconds();
     private static final int CONSENSUS_MAX_RETRIES = 2;
 
     /// #884: the total order every local route lookup resolves through. Longest matching prefix
@@ -231,6 +244,7 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     private final NodeId selfNodeId;
     private final ClusterNode<KVCommand<AetherKey>> cluster;
     private final RouteMountMode mountMode;
+    private final TimeSpan consensusOperationTimeout;
     private final Map<Artifact, SliceRouter> sliceRouters = new ConcurrentHashMap<>();
     private final Map<Artifact, List<HttpRouteDefinition>> publishedRoutes = new ConcurrentHashMap<>();
     private final Map<Artifact, List<ObservabilityStrategyCell>> routeCells = new ConcurrentHashMap<>();
@@ -257,10 +271,19 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     private final Map<Artifact, List<HttpRouteDefinition>> pendingRoutes = new HashMap<>();
     private boolean held = false;
 
-    HttpRoutePublisherImpl(NodeId selfNodeId, ClusterNode<KVCommand<AetherKey>> cluster, RouteMountMode mountMode) {
+    HttpRoutePublisherImpl(NodeId selfNodeId,
+                           ClusterNode<KVCommand<AetherKey>> cluster,
+                           RouteMountMode mountMode,
+                           TimeSpan consensusOperationTimeout) {
         this.selfNodeId = selfNodeId;
         this.cluster = cluster;
         this.mountMode = mountMode;
+        this.consensusOperationTimeout = consensusOperationTimeout;
+    }
+
+    /// The bound on one consensus submission attempt this publisher was built with.
+    TimeSpan consensusOperationTimeout() {
+        return consensusOperationTimeout;
     }
 
     @Override
@@ -428,7 +451,7 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     ///
     /// Honest guarantee, per operation. ENFORCEMENT on this node changes atomically with the `set`
     /// below. The REPORTED state converges after one consensus apply, which always settles:
-    /// `publishRoutesToCluster` -> `applyWithRetry` bounds it at CONSENSUS_OPERATION_TIMEOUT x
+    /// `publishRoutesToCluster` -> `applyWithRetry` bounds it at consensusOperationTimeout x
     /// (1 + CONSENSUS_MAX_RETRIES) == 90s worst case, then fails loudly. During that window the two
     /// can disagree, and the direction matters: STRENGTHENING an override enforces before it is
     /// reported (the report understates protection -- safe), while WEAKENING or REMOVING one is
@@ -501,9 +524,9 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
         var value = NodeRoutesValue.nodeRoutesValue(routeEntries, Epoch.ZERO);
         KVCommand<AetherKey> command = new KVCommand.Put<>(key, value);
 
-        return applyWithRetry(List.of(command), 0).onSuccess(_ -> log.debug("Published {} HTTP routes for slice {}",
-                                                                            routes.size(),
-                                                                            artifact));
+        return applyWithRetry(List.of(command)).onSuccess(_ -> log.debug("Published {} HTTP routes for slice {}",
+                                                                         routes.size(),
+                                                                         artifact));
     }
 
     /// #1659: the entry carries both the policy this node enforces and the declared one it was derived from, so
@@ -553,23 +576,40 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
     private Promise<Unit> unpublishRoutesFromCluster(Artifact artifact, List<HttpRouteDefinition> routes) {
         KVCommand<AetherKey> command = new KVCommand.Remove<>(NodeRoutesKey.nodeRoutesKey(selfNodeId, artifact));
 
-        return applyWithRetry(List.of(command),
-                              0).onSuccess(_ -> log.debug("Unpublished {} HTTP routes for {}",
-                                                          routes.size(),
-                                                          artifact))
+        return applyWithRetry(List.of(command)).onSuccess(_ -> log.debug("Unpublished {} HTTP routes for {}",
+                                                                         routes.size(),
+                                                                         artifact))
                              .onFailure(cause -> log.error("Failed to unpublish HTTP routes for {}: {}",
                                                            artifact,
                                                            cause.message()));
     }
 
-    private Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands, int attempt) {
-        return cluster.apply(commands)
-                      .timeout(CONSENSUS_OPERATION_TIMEOUT)
-                      .mapToUnit()
-                      .orElse(() -> retryApply(commands, attempt));
+    /// One submission, attempted up to `1 + CONSENSUS_MAX_RETRIES` times (#4333): every attempt carries the same submission
+    /// id and the same commands, so an attempt that timed out and commits late cannot overwrite a later write.
+    private Promise<Unit> applyWithRetry(List<KVCommand<AetherKey>> commands) {
+        return attemptApply(CorrelationId.randomCorrelationId(), commands, 0);
     }
 
-    private Promise<Unit> retryApply(List<KVCommand<AetherKey>> commands, int attempt) {
+    private Promise<Unit> attemptApply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands, int attempt) {
+        return cluster.apply(submissionId, commands)
+                      .timeout(consensusOperationTimeout)
+                      .mapToUnit()
+                      .fold(result -> result.fold(cause -> afterFailedAttempt(cause, submissionId, commands, attempt),
+                                                  Promise::success));
+    }
+
+    /// The results are not used here, so a cause that confirms the submission was applied is success. Any other cause,
+    /// an unknown outcome included, is retried.
+    private Promise<Unit> afterFailedAttempt(Cause cause,
+                                             CorrelationId submissionId,
+                                             List<KVCommand<AetherKey>> commands,
+                                             int attempt) {
+        return ConsensusError.confirmsApplied(cause)
+               ? Promise.unitPromise()
+               : retryApply(submissionId, commands, attempt);
+    }
+
+    private Promise<Unit> retryApply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands, int attempt) {
         if (attempt >= CONSENSUS_MAX_RETRIES) {
             log.warn("Route consensus apply failed after {} retries ({} commands)",
                      CONSENSUS_MAX_RETRIES,
@@ -583,7 +623,7 @@ class HttpRoutePublisherImpl implements HttpRoutePublisher {
                   attempt + 1,
                   CONSENSUS_MAX_RETRIES);
 
-        return applyWithRetry(commands, attempt + 1);
+        return attemptApply(submissionId, commands, attempt + 1);
     }
 
     @Override

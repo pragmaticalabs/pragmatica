@@ -148,7 +148,7 @@ class MemoryPartitionStorageTest {
             assertThat(failureOf(storage.appendBatch(epoch(1, 1), List.of(RawRecord.rawRecord(1L, new byte[1])))))
                 .isInstanceOf(PartitionStorageError.Closed.class);
             assertThat(failureOf(storage.read(0, 1, 1).await())).isInstanceOf(PartitionStorageError.Closed.class);
-            assertThat(failureOf(storage.truncateFrom(0))).isInstanceOf(PartitionStorageError.Closed.class);
+            assertThat(failureOf(storage.truncateFrom(0).await())).isInstanceOf(PartitionStorageError.Closed.class);
             assertThat(failureOf(storage.reclaimBefore(0).await())).isInstanceOf(PartitionStorageError.Closed.class);
             assertThat(failureOf(storage.sync(0).await())).isInstanceOf(PartitionStorageError.Closed.class);
         }
@@ -247,6 +247,24 @@ class MemoryPartitionStorageTest {
         }
 
         @Test
+        void read_whoseBlockARestartReleased_isRefusedAndAnswersNoRecordOfEitherLog() {
+            var restarting = new AtomicReference<MemoryPartitionStorage>();
+            var storage = storageOver(beforeCall(memoryInstance(), "get", () -> restartOnce(restarting)), ROOMY, ONE_RECORD_CHUNK);
+
+            appendRecords(storage, 5);
+            restarting.set(storage);
+
+            assertThat(failureOf(storage.read(2, 10, 1_000).await()))
+                .isEqualTo(PartitionStorageError.ReadOvertakenByRestart.readOvertakenByRestart(2L));
+            assertThat(storage.bounds().highOffset()).isEqualTo(1L);
+        }
+
+        private static void restartOnce(AtomicReference<MemoryPartitionStorage> restarting) {
+            Option.option(restarting.getAndSet(null))
+                  .onPresent(storage -> storage.restartAt(1L, Option.none(), epoch(9, 3)).await().unwrap());
+        }
+
+        @Test
         void reclaimBefore_dropsWholeBlocksBelowTheFloor_andAnswersTheNewLow() {
             var storage = storage(ROOMY, ONE_RECORD_CHUNK);
 
@@ -323,7 +341,7 @@ class MemoryPartitionStorageTest {
 
             appendRecords(storage, 5);
 
-            assertThat(storage.truncateFrom(4).unwrap()).isEqualTo(4L);
+            assertThat(storage.truncateFrom(4).await().unwrap()).isEqualTo(4L);
             assertThat(storage.bounds().highOffset()).isEqualTo(4L);
             assertThat(storage.bounds().cutGeneration()).isEqualTo(1L);
             assertThat(storage.append(epoch(1, 1), 9L, payloadOf(9, PAYLOAD_BYTES)).unwrap().offset()).isEqualTo(4L);
@@ -335,7 +353,7 @@ class MemoryPartitionStorageTest {
 
             appendRecords(storage, 5);
 
-            assertThat(failureOf(storage.truncateFrom(2)))
+            assertThat(failureOf(storage.truncateFrom(2).await()))
                 .isEqualTo(PartitionStorageError.TruncateBelowSealed.truncateBelowSealed(2, 4));
         }
 
@@ -345,8 +363,25 @@ class MemoryPartitionStorageTest {
 
             appendRecords(storage, 3);
 
-            assertThat(storage.truncateFrom(10).unwrap()).isEqualTo(3L);
+            assertThat(storage.truncateFrom(10).await().unwrap()).isEqualTo(3L);
             assertThat(storage.bounds().cutGeneration()).isZero();
+        }
+
+        @Test
+        void sync_ofARecordACutRemoved_isSyncOvertakenByCut_andALaterWriteIsConfirmed() {
+            var storage = storage(ROOMY, 1 << 20);
+            var kept = storage.append(epoch(1, 1), 1L, payloadOf(1, PAYLOAD_BYTES)).unwrap();
+            var removed = storage.append(epoch(1, 1), 2L, payloadOf(2, PAYLOAD_BYTES)).unwrap();
+
+            storage.truncateFrom(5).await().unwrap();
+            assertThat(storage.sync(removed.writeSeq()).await().unwrap()).as("a cut that removes nothing").isEqualTo(removed.writeSeq());
+
+            assertThat(storage.truncateFrom(kept.offset() + 1).await().unwrap()).isEqualTo(removed.offset());
+            var later = storage.append(epoch(1, 1), 3L, payloadOf(3, PAYLOAD_BYTES)).unwrap();
+
+            assertThat(failureOf(storage.sync(removed.writeSeq()).await()))
+                .isEqualTo(PartitionStorageError.SyncOvertakenByCut.syncOvertakenByCut(removed.writeSeq(), removed.writeSeq()));
+            assertThat(storage.sync(later.writeSeq()).await().unwrap()).isEqualTo(later.writeSeq());
         }
     }
 }

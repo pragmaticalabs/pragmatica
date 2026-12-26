@@ -12,10 +12,10 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GlobalDeleteLogKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.Streams;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.GlobalRing;
-import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
 
@@ -28,9 +28,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /// instead of rendering key text its own parser refuses. Each test is red when that key's compact constructor stops checking.
 class KeyConstructorBypassTest {
     private static final StreamUid UID = StreamUid.streamUid(11L, 22L);
-
-    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold", Option.none());
-
+    private static final ConsumerGroupId GROUP = ConsumerGroupId.consumerGroupId("orders", "fold");
     private static final NodeId NODE = NodeId.nodeId("core-7").unwrap();
     private static final Artifact ARTIFACT = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final ArtifactBase BASE = ArtifactBase.artifactBase("org.example:orders-slice").unwrap();
@@ -38,6 +36,8 @@ class KeyConstructorBypassTest {
     @Test
     void partitionMetaKey_constructorRefusesNegativePartition() {
         assertThatThrownBy(() -> new Streams.PartitionMetaKey(UID, -1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Streams.LandingMarkKey(UID, -1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Streams.DeclaredLossKey(UID, -1, new OwnerEpoch(1L, 1L))).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
@@ -99,6 +99,8 @@ class KeyConstructorBypassTest {
     @Test
     void constructors_acceptTheFactoryBoundaries() {
         assertThat(new Streams.PartitionMetaKey(UID, 0)).isEqualTo(Streams.PartitionMetaKey.partitionMetaKey(UID, 0).unwrap());
+        assertThat(new Streams.LandingMarkKey(UID, 0)).isEqualTo(Streams.LandingMarkKey.landingMarkKey(UID, 0).unwrap());
+        assertThat(new Streams.DeclaredLossKey(UID, 0, new OwnerEpoch(1L, 1L))).isEqualTo(Streams.DeclaredLossKey.declaredLossKey(UID, 0, new OwnerEpoch(1L, 1L)).unwrap());
         assertThat(new Streams.CursorKey(UID, GROUP, 0)).isEqualTo(Streams.CursorKey.cursorKey(UID, GROUP, 0).unwrap());
         assertThat(new Streams.EntityCheckpointKey(UID, 0)).isEqualTo(Streams.EntityCheckpointKey.entityCheckpointKey(UID,
                                                                                                                       0).unwrap());

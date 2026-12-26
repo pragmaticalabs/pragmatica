@@ -17,6 +17,8 @@ import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.deployment.cluster.fsm2.AbsenceBounds;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterFsm;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterState;
+import org.pragmatica.aether.deployment.cluster.fsm2.Liveness;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.cluster.fsm2.Settings;
 import org.pragmatica.aether.deployment.membership.fsm.MemberDescriptor;
@@ -199,7 +201,8 @@ public final class Fsm2System {
     /// The cluster FSM's settings: the atomicity and sizing the node is configured with, the absence bounds derived from the SWIM and
     /// membership terms, the reconcile tick from `[timeouts.deployment]`, the process the correlation ids are qualified by, and the lost-write
     /// backstop after the consensus `applyTimeout` (`submissionExpiry = applyTimeout + 5 s`, MQ-7), and the configured core nodes as the seed cores
-    /// absence classes CORE (#2868; `seedNodes`, which J5 reads, stays empty).
+    /// absence classes CORE (#2868; `seedNodes`, which J5 reads, stays empty), and the hold of a dead worker's slots (#3374) from the bound the
+    /// worker's own fence keeps.
     public static Settings clusterSettings(AetherNodeConfig config,
                                            ProcessIncarnation process,
                                            SwimConfig swim,
@@ -229,7 +232,8 @@ public final class Fsm2System {
 
         return paced.withSubmissionExpiry(config.protocol().applyTimeout().plus(TimeSpan.timeSpan(5).seconds()).millis())
                     .withProcess(process)
-                    .withSeedCores(seedCores(config.topology()));
+                    .withSeedCores(seedCores(config.topology()))
+                    .withWorkerStopBound(config.timeouts().cluster().workerStopBound());
     }
 
     /// The time constants the operator sets under `[timeouts.deployment]`: the reconcile tick and the apply deadline of R-4.1.7 (#970).
@@ -301,6 +305,7 @@ public final class Fsm2System {
         var seams = SeamPoller.seamPoller(c.seamSources(), pollerSink(cluster), c.clock());
 
         poller.bind(seams);
+        runtime.bindCloseRequested(node::closeRequested);
         translator.bindMailboxDepth("node", node::mailboxDepth);
         translator.bindMailboxDepth("cluster", cluster::mailboxDepth);
         var backlog = BacklogSampler.backlogSampler(List.of(BacklogSampler.Watched.watched("node", node::mailboxDepth),
@@ -336,6 +341,21 @@ public final class Fsm2System {
             @Override
             public boolean processKnown(NodeId node, long token) {
                 return cluster.processKnown(node, token);
+            }
+
+            @Override
+            public boolean awaitsAnswer(NodeId node) {
+                return cluster.state() instanceof ClusterState.Active active && Liveness.isPending(active.model(), node);
+            }
+
+            @Override
+            public boolean coreAnswered(NodeId node, long token, Seams seams) {
+                return cluster.coreAnswered(node, token, seams);
+            }
+
+            @Override
+            public long activeIncarnation() {
+                return cluster.activeIncarnation();
             }
         };
     }
@@ -497,11 +517,28 @@ public final class Fsm2System {
         guard.whenOpen(NODE_ENTRY, () -> node.requestEntry(false));
     }
 
+    /// An observer is applying committed decisions (#2221): the same entry request as a quorum edge, on the readiness condition of the
+    /// level-heal and behind the same guard. A node that is already active skips it, and a signal that finds the condition false, or arrives
+    /// before the system is attached, is left to the level-heal.
+    @Contract
+    public void onObserverResumed(BooleanSupplier consensusReady) {
+        if (consensusReady.getAsBoolean()) {
+            guard.whenOpen(NODE_ENTRY, () -> node.requestEntry(false));
+        }
+    }
+
     // -- B12: the drain report ----------------------------------------------------------------------------------------
     /// CI-10: a node reported itself DRAINING (a metrics pong). The cluster FSM acts on it only while it is the leader's, Dormant it drops the input.
     @Contract
     public void onNodeDraining(NodeId draining) {
         cluster.deliver(new ClusterInput.NodeDraining(draining));
+    }
+
+    /// CI-15d (#4509): a core answered this node's ping (a metrics pong) with its boot `token`. The cluster FSM takes it only while it is the
+    /// leader's and the core's join is still open ([ClusterFsmInterpreter#coreAnswered]), together with a fresh sample ([SeamPoller#coreAnswered]).
+    @Contract
+    public void onCoreAnswered(NodeId answered, long token) {
+        seams.coreAnswered(answered, token);
     }
 
     // -- B14: the state restore ---------------------------------------------------------------------------------------

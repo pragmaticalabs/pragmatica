@@ -312,7 +312,7 @@ public interface TerminationRetirement {
                                            "The directive and departure record of terminated node {} are still not retired after {}: the last attempt was refused ({}). Nothing else removes them under FSM2; the retirement keeps retrying while the unit is the one first read",
                                            node.id(),
                                            overdue.after(),
-                                           cause.message());
+                                           cause);
                 }
             }
 
@@ -325,7 +325,8 @@ public interface TerminationRetirement {
                                            node.id(),
                                            "The retirement of the directive and departure record of node {} ended: {}",
                                            node.id(),
-                                           outcome.fold(Cause::message, _ -> "it committed, or neither key was left"));
+                                           outcome.<Object> fold(cause -> cause,
+                                                                 _ -> "it committed, or neither key was left"));
                 }
             }
         }
@@ -343,10 +344,20 @@ public interface TerminationRetirement {
             case DONE -> Promise.unitPromise();
             case END -> Readmitted.FACTORY.apply(node).promise();
             case WAIT -> AwaitingDeparture.FACTORY.apply(node).promise();
-            case REMOVE -> transactionOn(store, now).async(NoCommittedLeader.FACTORY.apply(node)).flatMap(transaction -> submit(applier,
-                                                                                                                                node,
-                                                                                                                                transaction));
+            case REMOVE -> remove(store, applier, node, now);
         };
+    }
+
+    /// The removal of the unit read now. A departed worker's is not submitted here (#3374): C17b is its one remover, with its rows, once the
+    /// worker's stop bound has passed. The retry asks again until the unit is empty.
+    private static Promise<Unit> remove(KVStore<AetherKey, AetherValue> store,
+                                        Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
+                                        NodeId node,
+                                        RetirementUnit now) {
+        return now.isDepartedWorker()
+               ? AwaitingDeparture.FACTORY.apply(node).promise()
+               : transactionOn(store, now).async(NoCommittedLeader.FACTORY.apply(node))
+                              .flatMap(transaction -> submit(applier, node, transaction));
     }
 
     /// The transaction for `node` on the unit the store holds now, none when it holds no member or no leader is committed.

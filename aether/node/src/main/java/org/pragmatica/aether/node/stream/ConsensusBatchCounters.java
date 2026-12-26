@@ -16,6 +16,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.StreamCursorCheckpointVal
 import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Promise;
@@ -116,7 +117,7 @@ public final class ConsensusBatchCounters {
         return put.value() instanceof StreamCursorCheckpointValue value && value.rewind();
     }
 
-    /// The decorator: delegation by hand, because `ClusterNode` has five members and no lambda form.
+    /// The decorator: delegation by hand, because `ClusterNode` has six members and no lambda form.
     private record CountedNode(ConsensusBatchCounters counters, ClusterNode<KVCommand<AetherKey>> delegate) implements ClusterNode<KVCommand<AetherKey>> {
         private static CountedNode countedNode(ConsensusBatchCounters counters,
                                                ClusterNode<KVCommand<AetherKey>> delegate) {
@@ -146,6 +147,12 @@ public final class ConsensusBatchCounters {
         @Override
         public <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands) {
             return delegate.apply(counters.counted(commands));
+        }
+
+        /// A retry is counted again: the counters count submissions to the node, not slots.
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            return delegate.apply(submissionId, counters.counted(commands));
         }
     }
 }

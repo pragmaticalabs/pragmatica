@@ -258,7 +258,9 @@ stub_api_get() {
 install_stubs() {
     timeout()  { shift; "$@"; }
     gtimeout() { shift; "$@"; }
-    sleep()    { SECONDS=$((SECONDS + ${1%%.*})); }
+    # VSLEEP_RATE (a case's setup.sh): virtual seconds per slept second. A case that only runs a budget out
+    # sets 10: the same budget expires in a tenth of the polls, each of which costs real forks (#4632).
+    sleep()    { SECONDS=$((SECONDS + ${1%%.*} * ${VSLEEP_RATE:-1})); }
     # The pinned endpoint answers /health/live, so wait_for's cloud endpoint refresh takes its
     # happy path; every other curl target is unreachable.
     curl()     { case "$*" in *"/health/live"*) return 0 ;; esac; return 7; }
@@ -347,7 +349,7 @@ check "$d" "A1 jvm: one unit halted (failed/2), one stopped (loaded, inactive/0)
     eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "confirmed on every VM" && has "$d" "halted aether-cloud-x-node-a (id 101, ${VM_A}): unit LoadState=loaded ActiveState=failed ExecMainStatus=2" && has "$d" "stopped aether-cloud-x-node-b (id 102, ${VM_B}): unit LoadState=loaded ActiveState=inactive ExecMainStatus=0"'
 check "$d" "A1b both VMs probed although the probe reads stdin (the VM list is not consumed by ssh)" \
     eval '[ "$(lines_of "$d/ssh-calls")" = 2 ] && grep -qF "${VM_B}|systemctl show aether-node --property=LoadState,ActiveState,ExecMainStatus" "$d/ssh-calls"'
-check "$d" "A1c VM set is exactly the reap's --strict-cluster label" \
+check "$d" "A1c VM set is exactly the reap's --cluster label" \
     grep -qxF "server list -l aether-cluster=${TEST_CLUSTER} -o columns=id,name,status,ipv4 -o noheader" "$d/hcloud-calls"
 
 d=$(new_case); drain_vms "$d" "0|${UNIT_FAILED_2}" none
@@ -576,12 +578,13 @@ check "$d" "B4 reap+rebootstrap past the budget -> FAIL with the measured elapse
     eval '[ "$(rc_of "$d")" = 1 ] && has_re "$d" "took 7[01][0-9]s, not under the 600s budget" && [ ! -f "$d/barrier-calls" ]'
 
 d=$(new_case); s20_setup "$d" quorum-lost; drain_vms "$d" "0|${UNIT_FAILED_2}" "0|${UNIT_FAILED_2}"
-resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; echo "TIMEOUT_SCALE=3" >> "$d/setup.sh"
+resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; printf 'TIMEOUT_SCALE=3\nVSLEEP_RATE=10\n' >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B5 never 5 cores (cloud TIMEOUT_SCALE=3) -> FAIL within the UNSCALED remaining budget, elapsed + budget + last count printed" \
     eval '[ "$(rc_of "$d")" = 1 ] && has_re "$d" "timeout: (3[6-9][0-9]|40[0-2])s\\)" && has_re "$d" "remaining (3[6-9][0-9]|40[0-2])s of the 600s S20 budget" && has "$d" "last observed value: 3" && has_re "$d" "not back to 5 healthy cores \\(elapsed 6[0-2][0-9]s, budget 600s" && ! has "$d" "recovered to 5 healthy cores"'
 
 d=$(new_case); s20_setup "$d" quorum-lost; drain_vms "$d" "0|${UNIT_FAILED_2}" "0|${UNIT_FAILED_2}"
+echo "VSLEEP_RATE=10" >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 polls=$(sed -n 's/.*(\([0-9]*\) of \([0-9]*\) read(s) failed).*/\1 \2/p' "$d/out" | tail -1)
 topo_calls=$(grep -cxF "/api/v1/cluster/topology" "$d/api-calls" 2>/dev/null || echo 0)
@@ -620,7 +623,7 @@ run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B11 reap+rebootstrap fails -> FAIL with elapsed and budget" \
     eval '[ "$(rc_of "$d")" = 1 ] && has_re "$d" "full-drain recovery \\(reap \\+ rebootstrap\\) failed \\(elapsed [0-9]+s, budget 600s\\)"'
 
-d=$(new_case); s20_setup "$d" quorum-held; resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; echo "TIMEOUT_SCALE=3" >> "$d/setup.sh"
+d=$(new_case); s20_setup "$d" quorum-held; resp "$d/$TOPO_PATH_KEY" 0 "$TOPO_3"; printf 'TIMEOUT_SCALE=3\nVSLEEP_RATE=10\n' >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B12 quorum-held -> restart_all_nodes path, no drain probe or reap, FAIL prints the scaled 180s it enforced" \
     eval '[ "$(rc_of "$d")" = 1 ] && [ "$(lines_of "$d/restart-calls")" = 1 ] && ! grep -qF "aether-cluster=" "$d/hcloud-calls" 2>/dev/null && [ ! -f "$d/reap-calls" ] && has "$d" "budget 180s)" && has "$d" "within 180s after restart_all_nodes (RECOVERY_BUDGET_S=60 x TIMEOUT_SCALE=3"'
@@ -638,6 +641,7 @@ check "$d" "B14 docker/remote PASS states the scaled budget enforced (remote TIM
     eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "S20: cluster recovered to 5 healthy cores within 120s of restart"'
 
 d=$(new_case); s20_setup "$d" quorum-lost; echo docker > "$d/env"
+echo "VSLEEP_RATE=10" >> "$d/setup.sh"
 run_in "$d" "$SELF_DRAIN_SUITE" test_cluster_recovers_to_five_on_duty
 check "$d" "B13 docker: an unreadable count is reported as a failed read, never as 0" \
     eval '[ "$(rc_of "$d")" = 1 ] && [ "$(lines_of "$d/restart-calls")" = 1 ] && has "$d" "last observed value: <read failed: _cluster_active_core_count_checked rc=1, no value>" && has "$d" "within 60s of restart" && ! has "$d" "integer expression expected"'
@@ -685,6 +689,8 @@ cat > "\$STUB_DIR/reaper.sh" <<'REAPER'
 echo "\$*" >> "\$STUB_DIR/reaper-args"
 if [ -d "\$HOME/.aether/clusters/\$2" ]; then p=yes; else p=no; fi
 echo "reap state=\$p" >> "\$STUB_DIR/events"
+# The bare end-of-run sweep passes no --cluster; SWEEP_RC answers it, REAPER_RC the per-cluster reaps.
+[ "\$1" = --cluster ] || exit \${SWEEP_RC:-0}
 exit \${REAPER_RC:-0}
 REAPER
 chmod +x "\$STUB_DIR/reaper.sh"
@@ -696,7 +702,7 @@ EOF
 d=$(new_case); k_setup "$d"
 run_in "$d" "$CLUSTER_LIB" _cloud_full_drain_recover
 check "$d" "K1 recovery logs its evidence as per-VM confirmation, reaps strictly by cluster label, then bootstraps" \
-    eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "full self-drain confirmed from per-VM evidence (_cloud_reap_after_confirmed_drain)" && ! has "$d" "0 active cores" && grep -qxF -- "--cluster ${TEST_CLUSTER} --strict-cluster --destroy --force" "$d/reaper-args" && grep -q "^cluster bootstrap " "$d/aether-calls"'
+    eval '[ "$(rc_of "$d")" = 0 ] && has "$d" "full self-drain confirmed from per-VM evidence (_cloud_reap_after_confirmed_drain)" && ! has "$d" "0 active cores" && grep -qxF -- "--cluster ${TEST_CLUSTER} --destroy --force" "$d/reaper-args" && grep -q "^cluster bootstrap " "$d/aether-calls"'
 
 d=$(new_case); k_setup "$d"; echo "unset CLOUD_TOML_B" >> "$d/setup.sh"
 run_in "$d" "$CLUSTER_LIB" _cloud_full_drain_recover
@@ -746,8 +752,58 @@ check "$d" "K10 #2213: end-of-run teardown reaps then unregisters BOTH names, st
 
 d=$(new_case); k_setup "$d"; echo "export REAPER_RC=1" >> "$d/setup.sh"
 run_in "$d" "$CLUSTER_LIB" _cloud_teardown_reap_cluster "$TEST_CLUSTER"
-check "$d" "K11 teardown reap failing outright (rc 1, nothing deleted) keeps the registry entry and state" \
-    eval '[ "$(rc_of "$d")" = 0 ] && [ ! -f "$d/aether-calls" ] && [ -d "$d/home/.aether/clusters/${TEST_CLUSTER}" ]'
+check "$d" "K11 #4604: teardown reap failing outright (rc 1) keeps the registry entry and state, and returns non-zero" \
+    eval '[ "$(rc_of "$d")" = 1 ] && [ ! -f "$d/aether-calls" ] && [ -d "$d/home/.aether/clusters/${TEST_CLUSTER}" ]'
+
+d=$(new_case); k_setup "$d"; echo "export REAPER_RC=2" >> "$d/setup.sh"
+run_in "$d" "$CLUSTER_LIB" _cloud_teardown_reap_cluster "$TEST_CLUSTER"
+check "$d" "K13 #4604: teardown reap with resources left (rc 2) keeps the entry and state and names the command to repeat" \
+    eval '[ "$(rc_of "$d")" = 1 ] && [ ! -f "$d/aether-calls" ] && [ -d "$d/home/.aether/clusters/${TEST_CLUSTER}" ] && has "$d" "reaper.sh --cluster ${TEST_CLUSTER} --destroy --force" && has "$d" "aether cluster remove ${TEST_CLUSTER}"'
+
+d=$(new_case); k_setup "$d"; echo "export REAPER_RC=2" >> "$d/setup.sh"
+run_in "$d" "$CLUSTER_LIB" _cloud_full_drain_recover
+check "$d" "K14 #4604: recovery reap with resources left (rc 2) fails: registry and state untouched, no bootstrap" \
+    eval '[ "$(rc_of "$d")" = 1 ] && [ ! -f "$d/aether-calls" ] && [ -d "$d/home/.aether/clusters/${TEST_CLUSTER}" ] && has "$d" "cleanup failed, not the drain: cluster '"'"'${TEST_CLUSTER}'"'"'" && has "$d" "(reaper rc=2)" && has_re "$d" "List what is left: with-hcloud [^ ]*reaper.sh --cluster ${TEST_CLUSTER} ; "'
+
+# K15-K17 run the real teardown() and on_exit() of run-tests.sh over the real cluster.sh helpers: the run's
+# exit status is what a caller of run-tests.sh sees.
+exit_setup() {
+    k_setup "$1"
+    mkdir -p "$1/repo/aether" "$1/repo/tools"
+    printf '#!/bin/sh\nexit 0\n' > "$1/repo/tools/pg-firewall.sh"
+    chmod +x "$1/repo/tools/pg-firewall.sh"
+    sed -n -e '/^teardown() {$/,/^}$/p' -e '/^on_exit() {$/,/^}$/p' "$INTEG_DIR/run-tests.sh" > "$1/run-exit.sh"
+    cat >> "$1/setup.sh" <<EOF
+source "\$STUB_DIR/run-exit.sh"
+export REPO_ROOT="\$STUB_DIR/repo/aether"
+log_step() { echo "\$*"; }
+log_error() { echo "\$*"; }
+SKIP_TEARDOWN=false KEEP_ON_FAILURE_FLAG="" RUN_REACHED_END=true CLOUD_RESOURCES_PROVISIONED=true
+A_SUITES_SELECTED=1 B_SUITES=() CLUSTER_A_NAME="${TEST_CLUSTER}"
+# end_run <status> — the run ends with <status>; RC is what run-tests.sh itself would exit with.
+end_run() { ( ( exit "\$1" ); on_exit ); }
+EOF
+}
+
+d=$(new_case); exit_setup "$d"
+run_in "$d" "$CLUSTER_LIB" end_run 0
+check "$d" "K15 #4604: clean teardown leaves a passing run green and unregisters" \
+    eval '[ "$(rc_of "$d")" = 0 ] && [ "$(lines_of "$d/reaper-args")" = 2 ] && grep -qxF "cluster remove ${TEST_CLUSTER}" "$d/aether-calls"'
+
+d=$(new_case); exit_setup "$d"; echo "export REAPER_RC=2" >> "$d/setup.sh"
+run_in "$d" "$CLUSTER_LIB" end_run 0
+check "$d" "K16 #4604: a cluster reap that exits 2 turns a passing run red, keeps the entry, still sweeps" \
+    eval '[ "$(rc_of "$d")" = 1 ] && [ ! -f "$d/aether-calls" ] && [ "$(lines_of "$d/reaper-args")" = 2 ]'
+
+d=$(new_case); exit_setup "$d"; echo "export SWEEP_RC=2" >> "$d/setup.sh"
+run_in "$d" "$CLUSTER_LIB" end_run 0
+check "$d" "K17 #4604: a failed end-of-run sweep turns a passing run red" \
+    eval '[ "$(rc_of "$d")" = 1 ] && [ "$(lines_of "$d/reaper-args")" = 2 ]'
+
+d=$(new_case); exit_setup "$d"; echo "export REAPER_RC=2" >> "$d/setup.sh"
+run_in "$d" "$CLUSTER_LIB" end_run 3
+check "$d" "K18 #4604: a red run keeps its own exit status when the teardown reap fails too" \
+    eval '[ "$(rc_of "$d")" = 3 ]'
 
 d=$(new_case)
 check "$d" "K12 run-tests.sh teardown reaps both clusters through the unregistering helper, under the provisioned-this-run guards" \
@@ -775,6 +831,7 @@ wait_for_leader() { echo leader >> "$STUB_DIR/barrier-calls"; return 0; }
 await_generation_quiesced() { echo quiesce >> "$STUB_DIR/barrier-calls"; return 0; }
 wait_for_cluster_ready() { echo "ready $2" >> "$STUB_DIR/barrier-calls"; return 0; }
 _reestablish_echo_baseline() { echo echo >> "$STUB_DIR/barrier-calls"; return 0; }
+VSLEEP_RATE=10
 EOF
     if [ "$2" = "-unset-" ]; then echo "unset CLOUD_RUNTIME" >> "$1/setup.sh"; else echo "export CLOUD_RUNTIME=$2" >> "$1/setup.sh"; fi
 }

@@ -54,6 +54,21 @@ public interface MetadataStore {
 
     /// Whether the block's record is a claim whose write has not reached its ack point.
     boolean isUnacknowledged(BlockId blockId);
+    /// The doubt about the block's bytes, none for a record written since the start of the node. A record from a snapshot
+    /// ([#restoreLifecycles]) is in doubt: its bytes may have been removed after the snapshot was taken (#4427). So is one
+    /// whose removal failed half way ([#doubtBytes]). A record in doubt must not be reused, or read as proof that the block is
+    /// here, before a tier has been asked. A doubt ends with the record, with a new claim, or with [#confirmBytes].
+    Option<Long> bytesInDoubt(BlockId blockId);
+
+    /// Puts the block's bytes in doubt, replacing an earlier doubt: a removal may have taken them from some tier.
+    @Contract
+    void doubtBytes(BlockId blockId);
+
+    /// Ends exactly the `doubt` that the caller read before it looked for the bytes. A doubt raised since then stays: what the
+    /// caller saw may be gone.
+    @Contract
+    void confirmBytes(BlockId blockId, long doubt);
+
     /// Conditionally release a previously made claim. Removes the lifecycle entry
     /// for the block only if it is still mapped to exactly the given sentinel
     /// (i.e. the write never progressed past the claim). If a concurrent caller
@@ -105,7 +120,7 @@ public interface MetadataStore {
     /// Current mutation epoch (monotonically increasing).
     long currentEpoch();
 
-    /// Restore lifecycle entries from a snapshot (bulk load).
+    /// Restore lifecycle entries from a snapshot (bulk load). Every restored record is in doubt ([#bytesInDoubt]).
     @Contract
     void restoreLifecycles(List<BlockLifecycle> entries);
 

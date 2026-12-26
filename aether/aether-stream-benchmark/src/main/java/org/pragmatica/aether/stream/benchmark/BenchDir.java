@@ -16,13 +16,16 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.utils.Causes;
 
 
-/// The scratch directory of one benchmark state: a fresh directory under `bench.dir` (default `java.io.tmpdir`), so a
+/// The scratch directory of one benchmark state: a fresh directory under `bench.dir` (default `java.io.tmpdir`; the pom's
+/// profiles set it to `target/bench-data`; a memory file system is refused unless `-Dbench.allowMemoryStore=true`), so a
 /// fork never sees another fork's log. The directory's file store and the host load are printed once per creation, so the
 /// result log records what the numbers were measured on.
 ///
 /// Every JDK I/O call is lifted at the boundary and unwrapped at once: a harness that could not create or clean its
 /// directory must stop the run, never measure a different one.
 final class BenchDir {
+    private static final List<String> MEMORY_FILE_SYSTEMS = List.of("tmpfs", "ramfs");
+
     private BenchDir() {}
 
     static Path create(String prefix) {
@@ -30,6 +33,7 @@ final class BenchDir {
                            () -> Files.createDirectories(root()))
                      .flatMap(root -> Result.lift(Causes::fromThrowable,
                                                   () -> Files.createTempDirectory(root, prefix)))
+                     .flatMap(BenchDir::onDisk)
                      .flatMap(BenchDir::announce)
                      .unwrap();
     }
@@ -45,6 +49,20 @@ final class BenchDir {
 
     private static Path root() {
         return Path.of(System.getProperty("bench.dir", System.getProperty("java.io.tmpdir")));
+    }
+
+    /// Refuses a memory file system: fsync is free there, so every durable number would be a lie.
+    private static Result<Path> onDisk(Path dir) {
+        return Result.lift(Causes::fromThrowable,
+                           () -> Files.getFileStore(dir))
+                     .flatMap(store -> requireDisk(dir,
+                                                   store.type()));
+    }
+
+    private static Result<Path> requireDisk(Path dir, String type) {
+        return MEMORY_FILE_SYSTEMS.contains(type) && !Boolean.getBoolean("bench.allowMemoryStore")
+               ? Causes.cause("bench.dir is on " + type + ", where fsync costs nothing: " + dir).result()
+               : Result.success(dir);
     }
 
     /// Prints the bench-env line for `dir` and returns it.

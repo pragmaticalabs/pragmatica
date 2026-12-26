@@ -68,7 +68,7 @@ public final class OlderCheckpointCluster {
     public static final int SIZE = 3;
     private static final long BOUND_MILLIS = 15_000;
 
-    /// One applied batch as a core recorded it: the slot, the content-derived batch id, the commands.
+    /// One applied batch as a core recorded it: the slot, the batch id, the commands.
     public record Applied(long slot, String batchId, List<KVCommand<StringKey>> commands) {}
 
     /// A `KVStore` that records every committed batch. Recording at `processCommitted` is the position the real ring appends at.

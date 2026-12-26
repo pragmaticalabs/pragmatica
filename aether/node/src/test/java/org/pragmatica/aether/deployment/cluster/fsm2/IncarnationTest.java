@@ -61,7 +61,7 @@ class IncarnationTest {
                       .withReady(Set.of(CORE_1, W1, W2))
                       .withLocalAlive(Option.some(Set.of(W1))));
         w.activate();
-        w.h.deliver(new ClusterInput.WorkerLeave(W1));
+        w.h.deliver(new ClusterInput.WorkerLeave(W1, true));
         assertThat(w.h.submits(SubmitKind.DEPARTURE)).hasSize(1);
         assertThat(w.h.submits(SubmitKind.CLEANUP)).hasSize(1);
         assertThat(w.present(new SliceObservedKey(W1, ORDERS))).as("C17b removed w1's rows").isFalse();
@@ -88,7 +88,8 @@ class IncarnationTest {
          .directive(W1,
                     Fixtures.worker(C))
          .record(W1, DepartureState.DEPARTED, 1L, P1, DepartureCause.WORKER_LEAVE)
-         .c17bLost().activate();
+         .c17bLost()
+         .activate();
         w.h.clearLog();
         w.tokens.admit(W1, P2);
         w.h.deliver(new ClusterInput.WorkerJoin(W1, new Admission(process(P2))));
@@ -137,7 +138,8 @@ class IncarnationTest {
                   .isEmpty();
         assertThat(w.h.warningPuts()).as("the unjudgeable worker class and the empty placement audience of the target (#3815) are the only open warnings persisted (one write carries the open rows, #3274)")
                   .containsExactlyInAnyOrder(new FsmWarningKey("worker-absence-unjudgeable", "worker"),
-                                             new FsmWarningKey("placement-audience-empty", ORDERS.base().asString()));
+                                             new FsmWarningKey("placement-audience-empty",
+                                                               ORDERS.base().asString()));
     }
 
     // NT-123 (d)
@@ -154,7 +156,7 @@ class IncarnationTest {
         w.h.policy = FsmHarness.SettlePolicy.HOLD;
         w.h.deliver(new ClusterInput.WorkerLeave(W1));
         w.h.applyHeld(w.h.submits(SubmitKind.DEPARTURE).getFirst().correlationId());
-        w.h.drain();
+        w.h.advance(w.h.settings.workerStopBound().millis() + w.h.settings.timing().tick());
         var cleanup = w.h.submits(SubmitKind.CLEANUP).getFirst();
 
         assertThat(w.present(new SliceDesiredKey(W1, ORDERS))).as("C17 removed the desired key").isFalse();
@@ -216,9 +218,10 @@ class IncarnationTest {
         assertThat(Rows.liveCount(model, ORDERS)).as(arm + ": liveCount").isEqualTo(5);
         assertThat(Rows.placed(model, ORDERS)).as(arm + ": placed").isEqualTo(5);
         assertThat(w.h.submitsBesides(SubmitKind.WARNINGS).stream().filter(s -> s.kind() != SubmitKind.COMMUNITY)).as(arm
-                                                                                           + ": no goal, no removal, nothing submitted")
+                                                                                                                     + ": no goal, no removal, nothing submitted")
                   .isEmpty();
-        assertThat(w.h.warningPuts()).as(arm + ": the unjudgeable worker class is the only open warning persisted (one write carries the open row, #3274)")
+        assertThat(w.h.warningPuts()).as(arm
+                                        + ": the unjudgeable worker class is the only open warning persisted (one write carries the open row, #3274)")
                   .containsExactly(new FsmWarningKey("worker-absence-unjudgeable", "worker"));
         assertThat(w.h.metricTotal("aether_deployment_fsm_stale_rows_total", t -> true)).as(arm + ": stale_rows_total")
                   .isZero();

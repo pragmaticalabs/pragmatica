@@ -38,6 +38,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.messaging.MessageReceiver;
 
 
@@ -118,7 +119,7 @@ public interface ClusterTopologyManager extends TopologyManager {
         return Map.of();
     }
 
-    /// #336 observability — the most recent provisioning failure (`cause` message + the epoch-millis
+    /// #336 observability — the most recent provisioning failure (`cause` client text + the epoch-millis
     /// instant it was recorded), or empty when no provisioning failure has been recorded yet.
     record LastProvisionFailure(String cause, long atEpochMs) {}
 
@@ -290,26 +291,20 @@ public interface ClusterTopologyManager extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
-    /// #2062: the manager owns the unconfirmed-termination lifecycle. Marks `node` as retired with an instance whose termination is NOT confirmed and
-    /// raises `instance-termination-unconfirmed` (once per node). While this manager is the active leader it re-checks every marked node at a low
-    /// bounded rate and raises `instance-termination-confirmed` on a real confirmation. Every raiser goes through here; nothing raises the pair
-    /// directly. Default: nothing (a manager that cannot confirm).
-    default org.pragmatica.lang.Unit markUnconfirmed(NodeId node, String cause) {
-        return org.pragmatica.lang.Unit.unit();
-    }
-
     /// #2062 (owner ruling 28992d91b): an OPERATOR clears ONE mark, by node id, after verifying at the provider and terminating the instance by hand.
     /// `attestedInstance` is the provider instance id the operator terminated (or `unknown`). Before it clears, the manager asks the node's source provider
-    /// twice: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and, when an id is given, for that INSTANCE by
-    /// id (so an instance the provider shows without the node's labels is not missed). Either showing an instance that is not terminated, or either read
-    /// failing (a not-found for the id is an answer), REFUSES the clear (fail closed) unless `force`, which overrides both and is recorded in the event
+    /// two ways: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and by id (so an instance the provider shows
+    /// without the node's labels is not missed): the instance the node's capacity reservation records, also when the operator attests `unknown` (#2146), and,
+    /// when that one is gone or none is recorded, the instance the operator names. Any of them showing an instance that is not terminated, or a read
+    /// failing (a not-found for the id is an answer), REFUSES the clear (fail closed) unless `force`, which overrides them and is recorded in the event
     /// with the provider state seen. An EXTERNAL node has no provider of ours to ask: refused unless `force`. Also refused, with nothing cleared: no mark, a
     /// node that shows life, a mark that changed since it was read, a manager that is not the active leader. A clear writes the exact mark it read, so a mark
     /// of a later incarnation survives it, and closes the open warning cluster-wide. The mark delete is the LAST durable step: the capacity return and, when
     /// forced, the identity retirement run before it (both idempotent), so a clear that stops earlier leaves the mark for a retry. It stops with
     /// [UnconfirmedClearRefusal.TenureReplaced] when the tenure it began under is replaced before the delete (nothing cleared, or capacity returned and
     /// identity retired as `done` says; the mark stays, retry under the new leader) and with [UnconfirmedClearRefusal.StepFailed] when one of those effects
-    /// fails. When the tenure is replaced AFTER the delete committed the answer is success: every durable effect is done. Default: not the active leader.
+    /// fails. When the tenure is replaced AFTER the delete committed the answer is success: every durable effect is done.
+    /// Limit: an unforced clear can leave the directive and the departure record of the node; a forced clear removes them. Default: not the active leader.
     default Promise<Unit> clearUnconfirmed(NodeId node, String operator, String attestedInstance, boolean force) {
         return new UnconfirmedClearRefusal.NotActive().promise();
     }
@@ -657,7 +652,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis);
+                                                                         Time::millis);
     }
 
     /// Membership v2 / B5b production factory. Wires the leader's DRAIN command channel:
@@ -691,7 +686,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          drainSink,
                                                                          drainCommandClear,
                                                                          autoHealStateReader,
@@ -740,7 +735,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          drainSink,
                                                                          drainCommandClear,
                                                                          resolvedLocalConfig,

@@ -264,10 +264,8 @@ class ConfigValidatorTest {
         var defaults = TimeoutsConfig.timeoutsConfig();
 
         return new TimeoutsConfig(defaults.invocation(), defaults.forwarding(), defaults.deployment(),
-                                  defaults.rollingUpdate(), defaults.cluster(), defaults.consensus(),
-                                  defaults.election(), defaults.swim(), defaults.observability(),
-                                  defaults.dht(), defaults.worker(), defaults.security(),
-                                  defaults.repository(), defaults.scaling(),
+                                  defaults.cluster(), defaults.election(), defaults.swim(),
+                                  defaults.observability(), defaults.dht(), defaults.scaling(),
                                   new TimeoutsConfig.StorageMaintenanceTimeouts(interval));
     }
 }

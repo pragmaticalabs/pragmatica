@@ -18,17 +18,15 @@ package org.pragmatica.dht;
 import java.util.function.BooleanSupplier;
 
 
-/// The absolute drain-clock bounds of one graceful-departure push (#2034), in [System#nanoTime] units.
+/// The absolute drain-clock bounds of one graceful-departure push (#2034), in [org.pragmatica.lang.utils.Time#nanos] units (`System.nanoTime` outside a controlled-clock test).
 ///
 /// - `deadlineNanos`: the push resolves by then. Resends stop [DeparturePushTuning#eventDeliveryWait] earlier, so the
 ///   events it raised have that long to land.
 /// - `eventFloorNanos`: a later bound the event wait may extend to when `deadlineNanos` leaves it less than
 ///   [DeparturePushTuning#eventDeliveryWait] (a late quiesce): the events still get a chance to land before the halt.
 ///   Equal to `deadlineNanos` when the caller runs nothing after the push.
-/// - `drainStartMillis`: wall-clock millis of the drain's write fence. A key a re-read of the inventory finds whose stamp is
-///   not older than this was brought by anti-entropy from a current holder and is not owed (#3345 R4).
 /// - `halted`: true once the node has halted (in-JVM hosts keep running); the push then stops at once and raises nothing more.
-public record DepartureWindow(long deadlineNanos, long eventFloorNanos, BooleanSupplier halted, long drainStartMillis) {
+public record DepartureWindow(long deadlineNanos, long eventFloorNanos, BooleanSupplier halted) {
     /// A window ending at `deadlineNanos` with nothing after it, never halted.
     public static DepartureWindow departureWindow(long deadlineNanos) {
         return departureWindow(deadlineNanos, () -> false);
@@ -36,6 +34,6 @@ public record DepartureWindow(long deadlineNanos, long eventFloorNanos, BooleanS
 
     /// A window ending at `deadlineNanos` with nothing after it.
     public static DepartureWindow departureWindow(long deadlineNanos, BooleanSupplier halted) {
-        return new DepartureWindow(deadlineNanos, deadlineNanos, halted, System.currentTimeMillis());
+        return new DepartureWindow(deadlineNanos, deadlineNanos, halted);
     }
 }

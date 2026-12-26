@@ -21,11 +21,14 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.CoreError;
 
@@ -106,6 +109,39 @@ class ServerStopTest {
 
         assertThat(server.udpChannel().isPresent()).as("control: UDP bound").isTrue();
         assertStopBoundedWhileWedged(server, server.udpChannel().unwrap().eventLoop());
+    }
+
+    /// RED at base (#4362): the closes and the group terminations completed, but nobody was listening. The listener was
+    /// attached from a virtual thread, and with no free carrier thread it never was, so the bounds expired and a clean stop
+    /// reported "Promise timed out after 6000ms". Every carrier is occupied by a thread that never yields; the event loops are
+    /// platform threads and stay free, so the stop has all it needs.
+    @Test
+    void stop_withNoFreeCarrierThread_reportsTheCompletedStop() throws InterruptedException {
+        var server = start(serverConfig("stop-no-carrier", 0).withUdpPort(0));
+
+        assertThat(server.udpChannel().isPresent()).as("control: UDP bound").isTrue();
+
+        var carriers = Integer.getInteger("jdk.virtualThreadScheduler.parallelism", Runtime.getRuntime().availableProcessors());
+        var occupied = new CountDownLatch(carriers);
+        var release = new AtomicBoolean();
+
+        try {
+            IntStream.range(0, carriers).forEach(_ -> Thread.startVirtualThread(() -> spin(occupied, release)));
+            assertThat(occupied.await(10, TimeUnit.SECONDS)).as("control: every carrier is occupied").isTrue();
+
+            var outcome = server.stop(() -> Promise.success(Unit.unit())).await(timeSpan(STOP_BOUND_MS).millis());
+
+            assertThat(outcome).as("the outcome of a stop whose event loops are free").isEqualTo(Result.unitResult());
+        } finally {
+            release.set(true);
+        }
+    }
+
+    private static void spin(CountDownLatch occupied, AtomicBoolean release) {
+        occupied.countDown();
+        while (!release.get()) {
+            Thread.onSpinWait();
+        }
     }
 
     private static void assertStopBoundedWhileWedged(Server server, Executor loop) throws InterruptedException {

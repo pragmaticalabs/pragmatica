@@ -42,7 +42,13 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalWorkerReconnectTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
 
-    private final EmberCluster cluster = EmberCluster.emberCluster(3, 4100, 4200, 4300, "reconnect");
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
+    private final EmberCluster cluster = EmberCluster.emberCluster(3,
+                                                                   portBlock.cluster(),
+                                                                   portBlock.mgmt(),
+                                                                   portBlock.appHttp(),
+                                                                   "reconnect");
 
     @AfterEach
     void stop() {

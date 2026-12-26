@@ -6,6 +6,7 @@ package org.pragmatica.aether.api.routes;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +20,7 @@ import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.SecurityOverrides;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SchemaVersionKey;
@@ -36,6 +38,9 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.http.ContentType;
 import org.pragmatica.http.Headers;
@@ -98,6 +103,7 @@ class SchemaRouteStatusTest {
 
     private InMemoryKvStore store;
     private SchemaRoutes routes;
+    private Runnable beforeApply = () -> {};
 
     @BeforeEach
     void setUp() {
@@ -213,6 +219,46 @@ class SchemaRouteStatusTest {
     /// `SliceTargetValue`) with no per-node state check at all, so `seedSliceTarget` below now also
     /// plants the LIVE per-node state the fixed implementation actually reads, as FSM2 writes it (`SliceObservedKey`
     /// rows read through [SliceRowSource#observed], #3411) — LOADED for the tests below, which model a slice genuinely waiting at the gate.
+    /// #1736: a manual migrate or retry writes only over the record it read.
+    @Nested
+    class RecordMovedMeanwhile {
+        @Test
+        void migrateRoute_doesNotOverwrite_aMigrationArmedAfterItsRead() {
+            assertArmedRecordSurvives(ManagementRoute.SCHEMA_MIGRATE);
+        }
+
+        @Test
+        void retryRoute_doesNotOverwrite_aMigrationArmedAfterItsRead() {
+            assertArmedRecordSurvives(ManagementRoute.SCHEMA_RETRY);
+        }
+
+        /// The dispatcher acts on the value notification, so a retry of an unchanged PENDING record has to publish one.
+        @Test
+        void retryRoute_publishesTheRecord_whenThePendingRecordIsUnchanged() {
+            var published = new ArrayList<Object>();
+            var router = MessageRouter.mutable();
+
+            router.addRoute(ValuePut.class, published::add);
+            store = new InMemoryKvStore(router);
+            routes = SchemaRoutes.schemaRoutes(() -> nodeOver(store));
+            seed(SchemaStatus.PENDING);
+            published.clear();
+
+            handle(ManagementRoute.SCHEMA_RETRY, Option.none(), Option.none()).onFailure(cause -> Assertions.fail(cause.message()));
+
+            assertThat(published).hasSize(1);
+        }
+
+        private void assertArmedRecordSurvives(ManagementRoute route) {
+            seed(SchemaStatus.FAILED);
+            var armed = SchemaVersionValue.schemaVersionValue(DATASOURCE, 9, "V009__armed", SchemaStatus.PENDING, COORDS, OWNER);
+            beforeApply = () -> store.put(SchemaVersionKey.schemaVersionKey(DATASOURCE), armed);
+
+            assertThat(statusFor(route)).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(recorded()).isEqualTo(armed);
+        }
+    }
+
     @Nested
     class HeldSlices {
         private static final String HELD_SLICE = "org.example:orders-worker";
@@ -243,6 +289,15 @@ class SchemaRouteStatusTest {
             seedSliceTarget(UNRELATED_SLICE, unrelatedOwner);
 
             assertThat(successResponseFor(ManagementRoute.SCHEMA_STATUS_ONE).heldSlices()).isEmpty();
+        }
+
+        /// #3429: a failed migration keeps holding its owner's slices, and the route's own status filter must say so.
+        @Test
+        void statusRoute_listsOwnedSlice_whenMigrationFailed() {
+            seed(SchemaStatus.FAILED);
+            seedSliceTarget(HELD_SLICE, OWNER);
+
+            assertThat(successResponseFor(ManagementRoute.SCHEMA_STATUS_ONE).heldSlices()).containsExactly(HELD_SLICE);
         }
 
         @Test
@@ -933,26 +988,17 @@ class SchemaRouteStatusTest {
                                       0L);
     }
 
-    /// #760 review round 2 item a: plants an `AppBlueprintValue` whose embedded resources.toml
-    /// declares `schema_required = false`, so `heldSlices` (via
+    /// #760 review round 2 item a: plants an `AppBlueprintValue` stored with `schemaRequired = false`, so `heldSlices` (via
     /// `ClusterDeploymentState.resolveSchemaRequired`) resolves ownership to non-schema-required
-    /// instead of defaulting to `true`. Mirrors `SchemaRequiredResolutionTest.resourcesToml`: a
-    /// non-empty `[[slices]]` and a `[deployment].strategy` are both required for `schema_required`
-    /// to be read at all.
+    /// instead of defaulting to `true`.
     private void seedOwningBlueprintWithoutSchemaRequirement(BlueprintId owner) {
-        var resourcesToml = """
-                             id = "%s"
+        var expanded = ExpandedBlueprint.expandedBlueprint(owner,
+                                                           List.of(),
+                                                           Option.none(),
+                                                           SecurityOverrides.EMPTY,
+                                                           false);
 
-                             [[slices]]
-                             artifact = "org.example:seed-slice:1.0.0"
-
-                             [deployment]
-                             strategy = "rolling"
-                             schema_required = false
-                             """.formatted(owner.asString());
-        var expanded = ExpandedBlueprint.expandedBlueprint(owner, List.of(), Option.some(resourcesToml));
-
-        store.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded));
+        store.put(AppBlueprintKey.appBlueprintKey(owner), AppBlueprintValue.appBlueprintValue(expanded, 1L));
     }
 
     private SchemaVersionValue recorded() {
@@ -1047,10 +1093,13 @@ class SchemaRouteStatusTest {
     }
 
     @SuppressWarnings("unchecked")
-    private Promise<List<Long>> applyBatch(Object[] args) {
-        ((List<KVCommand<AetherKey>>) args[0]).forEach(store::apply);
+    private <T> Promise<List<T>> applyBatch(Object[] args) {
+        var hook = beforeApply;
 
-        return Promise.success(List.of());
+        beforeApply = () -> {};
+        hook.run();
+
+        return Promise.success(store.apply((List<KVCommand<AetherKey>>) args[0]));
     }
 
     /// #543 condition 4 fixture: leader like [#nodeOver], but hands back a caller-supplied
@@ -1205,6 +1254,17 @@ class SchemaRouteStatusTest {
     private static final class InMemoryKvStore extends KVStore<AetherKey, AetherValue> {
         InMemoryKvStore(MessageRouter router) {
             super(router, stubSerializer(), stubDeserializer());
+            seedLeader();
+        }
+
+        /// The routes' record writes are leader transactions, admitted only under a committed leader.
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        private void seedLeader() {
+            process(createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NODE, 1)))));
+        }
+
+        <R> List<R> apply(List<KVCommand<AetherKey>> batch) {
+            return process(createBatch(batch));
         }
 
         void put(AetherKey key, AetherValue value) {

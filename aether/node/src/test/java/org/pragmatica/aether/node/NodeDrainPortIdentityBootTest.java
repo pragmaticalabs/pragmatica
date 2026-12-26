@@ -136,7 +136,11 @@ class NodeDrainPortIdentityBootTest {
 
         assertThat(registry.isDrainRequested(TARGET)).as("the node's own registry holds the command").isTrue();
         assertThat(drainPortOf(managementServer).pending()).as("the port reads the node's own registry").contains(TARGET);
-        assertThat(fsm.memberStates()).as("the node's own FSM saw DrainRequested").containsEntry(TARGET, "Departing");
+        // The request resolves when the ACCEPT commits; the acknowledging sink tells the FSM from an `onSuccess` handler, which runs
+        // on another task and can still be pending when the caller's `await` returns.
+        await().atMost(AUTHORITY_BOUND)
+               .untilAsserted(() -> assertThat(fsm.memberStates()).as("the node's own FSM saw DrainRequested")
+                                                                  .containsEntry(TARGET, "Departing"));
     }
 
     /// #3980 D1 INV-P': the receiver's process-identity compare reads the booted node's REAL boot token, through the seam `AetherNode` injects (not one a test sets).

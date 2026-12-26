@@ -79,6 +79,19 @@ final class TailIndex {
                    ? Option.none()
                    : Option.some(valid.getLast());
         }
+
+        /// The last entry with a valid CRC whose frame starts below `bound`, for a reader that scanned only that far (#4410).
+        Option<Entry> hintBelow(long bound) {
+            return Option.from(valid.reversed().stream().filter(entry -> entry.filePos() < bound).findFirst());
+        }
+
+        /// The entries with a valid CRC at or below `offset`, the last one first, for a reader that starts at `offset`.
+        List<Entry> upTo(long offset) {
+            return valid.reversed()
+                        .stream()
+                        .filter(entry -> entry.offset() <= offset)
+                        .toList();
+        }
     }
 
     private final Path path;

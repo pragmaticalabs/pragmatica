@@ -3,10 +3,12 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.resource.entity;
 
+import org.pragmatica.aether.resource.HealthRequirement;
 import org.pragmatica.aether.resource.entity.EntityProvisioningError.InvalidKeyspace;
 import org.pragmatica.aether.resource.entity.EntityProvisioningError.InvalidPartitionCount;
 import org.pragmatica.aether.slice.ReplicationDeclaration;
 import org.pragmatica.aether.slice.ReplicationFactors;
+import org.pragmatica.aether.slice.stream.Keyspace;
 import org.pragmatica.config.StrictKeys;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
@@ -35,7 +37,7 @@ import static org.pragmatica.lang.Result.all;
 ///                           the committed cluster default (#1564)
 /// @param confirmationFactor `confirmation_factor`: copies, the owner included, that hold a write before it is
 ///                           acknowledged; absent takes `min(cluster default, replication_factor)` (#1564)
-@StrictKeys
+@StrictKeys(foreignKeys = HealthRequirement.KEY)
 public record DurableEntityConfig(String keyspace,
                                   int partitionCount,
                                   Option<Integer> replicationFactor,
@@ -93,10 +95,8 @@ public record DurableEntityConfig(String keyspace,
     /// Parse-don't-validate for the keyspace name: this factory is the ONE entry point every keyspace
     /// passes through, so the `/`-free invariant both downstream parsers rely on
     /// (`EntityPartitionArc.arcOf`, `EntityKeyspaceRegistrationKey.fromIdentity`) is established here,
-    /// once, and everything after can rely on it instead of re-checking.
+    /// once, and everything after can rely on it instead of re-checking. The rule itself is [Keyspace#isKeyspace].
     private static Result<String> validKeyspace(String keyspace) {
-        return Option.option(keyspace)
-                     .filter(name -> !name.isBlank() && !name.contains("/"))
-                     .toResult(new InvalidKeyspace(keyspace));
+        return Verify.ensure(keyspace, Keyspace::isKeyspace, new InvalidKeyspace(keyspace));
     }
 }

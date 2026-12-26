@@ -4,7 +4,6 @@
 package org.pragmatica.jbct.slice;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.Properties;
 
 
@@ -40,13 +39,21 @@ public final class BuildInfo {
 
     private static Properties loadStamp() {
         var props = new Properties();
+        var url = BuildInfo.class.getResource(RESOURCE);
 
-        try (InputStream in = BuildInfo.class.getResourceAsStream(RESOURCE)) {
-            if (in != null) {
+        if (url == null) {
+            return props;
+        }
+
+        try {
+            var connection = url.openConnection();
+            // #4345: the JVM-shared `jar:` cache can hold a jar another module's class loader has closed.
+            connection.setUseCaches(false);
+            try (var in = connection.getInputStream()) {
                 props.load(in);
             }
-        } catch (IOException _) {
-        // Resource unreadable - degrade to unknown, never fail the build.
+        } catch (IOException | RuntimeException _) {
+        // Resource unreadable or malformed - degrade to unknown, never fail the build.
         }
 
         return props;

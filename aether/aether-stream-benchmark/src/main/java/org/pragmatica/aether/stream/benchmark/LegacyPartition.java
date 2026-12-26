@@ -35,7 +35,7 @@ import static org.pragmatica.lang.Option.none;
 /// Left out on purpose, so the number is the storage path and nothing else: the epoch-fence admission guard of the section,
 /// replication (RF/CF are Wave 2), the segment sealer behind eviction ([EvictionListener#NOOP]) and the seam byte budget.
 /// A failed step throws: a benchmark that silently measured a refused append would publish a wrong number.
-final class LegacyPartition implements AutoCloseable {
+final class LegacyPartition implements BenchPartition {
     /// The stream's default maximum event size (`StreamConfig`), which sizes the ring's first data region.
     private static final long MAX_EVENT_SIZE = 1_048_576L;
     private static final EpochKey EPOCH = epoch();
@@ -77,21 +77,24 @@ final class LegacyPartition implements AutoCloseable {
         return wal;
     }
 
-    /// Append one event and return its offset once its WAL frame is fsync-durable and visible.
-    long append(byte[] payload, long timestamp) {
+    /// Write one event; [Commit#await] returns its offset once its WAL frame is fsync-durable and visible.
+    @Override
+    public Commit append(byte[] payload, long timestamp) {
         var logged = ring.appendOrdered(payload, timestamp, offset -> writeFrame(offset, payload, timestamp)).unwrap();
 
-        return durable(logged);
+        return () -> durable(logged);
     }
 
-    /// Append `payloads` as one contiguous run under ONE group commit; returns the last offset once durable and visible.
-    long appendBatch(List<byte[]> payloads, long[] timestamps) {
+    /// Write `payloads` as one contiguous run under ONE group commit; [Commit#await] returns the last offset once durable
+    /// and visible.
+    @Override
+    public Commit appendBatch(List<byte[]> payloads, long[] timestamps) {
         var logged = ring.appendBatchOrdered(payloads,
                                              timestamps,
                                              lastOffset -> writeRun(lastOffset, payloads, timestamps[0]))
                          .unwrap();
 
-        return durable(logged);
+        return () -> durable(logged);
     }
 
     private long durable(Logged logged) {

@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Timeout;
 import org.mockito.Mockito;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.DispatcherFailureSink;
 import org.pragmatica.cluster.state.kvstore.HeldDelivery;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -142,8 +142,8 @@ class DispatchedReadYourWriteTest {
     /// A node whose `apply` is the engine's commit path: apply the batch through the store (which enqueues its
     /// notifications), then park the promise until the batch is delivered.
     @SuppressWarnings("unchecked")
-    private RabiaNode<KVCommand<AetherKey>> committingNode() {
-        RabiaNode<KVCommand<AetherKey>> node = Mockito.mock(RabiaNode.class);
+    private ClusterNode<KVCommand<AetherKey>> committingNode() {
+        ClusterNode<KVCommand<AetherKey>> node = Mockito.mock(ClusterNode.class);
 
         Mockito.when(node.apply(Mockito.anyList()))
                .thenAnswer(invocation -> commit(invocation.getArgument(0)));

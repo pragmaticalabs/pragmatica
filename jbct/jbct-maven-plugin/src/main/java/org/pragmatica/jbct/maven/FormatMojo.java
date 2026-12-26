@@ -12,7 +12,7 @@ import org.apache.maven.plugins.annotations.Parameter;
 
 
 /// Maven goal for formatting Java source files according to JBCT style.
-@Mojo(name = "format", defaultPhase = LifecyclePhase.PROCESS_SOURCES)
+@Mojo(name = "format", defaultPhase = LifecyclePhase.PROCESS_SOURCES, threadSafe = true)
 public class FormatMojo extends AbstractJbctMojo {
     /// Whether `src/test/java` is collected alongside `src/main/java`.
     ///

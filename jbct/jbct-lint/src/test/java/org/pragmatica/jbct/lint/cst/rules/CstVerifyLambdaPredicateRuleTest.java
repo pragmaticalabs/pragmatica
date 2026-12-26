@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -117,6 +118,27 @@ class CstVerifyLambdaPredicateRuleTest {
     @Test
     void verifyLambdaPredicate_staysSilent_onALambdaThatIsNotAnEnsurePredicate() {
         assertEquals(List.of(), messages("int", "values.stream().filter(v -> v > 0).toList()"));
+    }
+
+    /// The callee window is searched for the text `ensure` before the regex runs (#4336): every spelling the regex accepts passes.
+    @ParameterizedTest
+    @ValueSource(strings = {"Verify.ensure (value, v -> v > 0)",
+                            "Verify . ensure\n        (value, v -> v > 0)",
+                            "Verify\n        .ensure(value, v -> v > 0)",
+                            "Verify.\n\t ensure(\n value, v -> v > 0)",
+                            "Verify /* a */ . /* b */ ensure /* c */ (value, v -> v > 0)",
+                            "Verify. // line comment\n ensure // another\n (value, v -> v > 0)",
+                            "org.pragmatica . lang .\n Verify . ensure(value, v -> v > 0)",
+                            "org.pragmatica.lang.Verify./* ensure */ensureOption(value, v -> v > 0)"})
+    void verifyLambdaPredicate_fires_withWhitespaceLineBreaksAndCommentsInsideTheCallee(String expression) {
+        assertEquals(List.of("Lambda duplicates Verify.Is::positive"), messages("int", expression));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ensure (value, v -> v > 0)", "ensure\n /* c */ (value, v -> v > 0)", "ensureSome(value, v -> v > 0)"})
+    void verifyLambdaPredicate_fires_withWhitespaceAfterAStaticallyImportedCallee(String expression) {
+        assertEquals(List.of("Lambda duplicates Verify.Is::positive"),
+                     messagesOf(source("import static org.pragmatica.lang.Verify.*;\n", "int", expression)));
     }
 
     @Test

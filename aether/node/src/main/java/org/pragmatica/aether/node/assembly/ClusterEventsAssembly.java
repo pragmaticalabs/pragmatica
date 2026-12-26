@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.assembly;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
@@ -18,7 +19,7 @@ import java.util.function.Supplier;
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventAggregator;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.deployment.cluster.ClusterReplication;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
@@ -40,7 +41,7 @@ import org.pragmatica.aether.stream.forward.StreamForwardClient;
 import org.pragmatica.aether.stream.forward.StreamReadForwardMetrics;
 import org.pragmatica.aether.stream.replication.ReplicaRegistry;
 import org.pragmatica.aether.stream.replication.ReplicaSetController;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -78,7 +79,6 @@ public sealed interface ClusterEventsAssembly {
     record EventAggregatorInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
                                  HlcClock hlcClock,
-                                 ClusterDeploymentManager clusterDeploymentManager,
                                  BooleanSupplier isLeaderSupplier,
                                  ClusterTopologyManager clusterTopologyManager,
                                  Consumer<Supplier<ScheduledFuture<?>>> defer) {}
@@ -98,7 +98,6 @@ public sealed interface ClusterEventsAssembly {
         var config = in.config();
         var kvStore = in.kvStore();
         var hlcClock = in.hlcClock();
-        var clusterDeploymentManager = in.clusterDeploymentManager();
         var isLeaderSupplier = in.isLeaderSupplier();
         var clusterTopologyManager = in.clusterTopologyManager();
         var defer = in.defer();
@@ -163,8 +162,6 @@ public sealed interface ClusterEventsAssembly {
         var operatorWarningSink = operatorWarningSink(eventAggregator, kvStore::isReplaying);
         // #2062: an instance whose termination the CTM cannot confirm after its bounded retries is an operator event.
         clusterTopologyManager.setOperatorWarningSink(operatorWarningSink);
-        // #1109: the leader's committed-target gate reports a LOAD it has refused past the bound to THIS node's event log.
-        clusterDeploymentManager.setOperatorWarningSink(operatorWarningSink);
         // #2062: the marks of retired nodes whose termination is unconfirmed live in the replicated store, so a new leader inherits them.
         clusterTopologyManager.setUnconfirmedMarks(() -> {
             var marks = new HashMap<NodeId, AetherValue.UnconfirmedTerminationValue>();
@@ -218,7 +215,7 @@ public sealed interface ClusterEventsAssembly {
 
     /// What `eventSinks` reads from the assembly built so far.
     record EventSinksInputs(AetherNodeConfig config,
-                            RabiaNode<KVCommand<AetherKey>> clusterNode,
+                            WorkerNode<KVCommand<AetherKey>> clusterNode,
                             InvocationTraceStore traceStore,
                             AtomicReference<Consumer<DrainReason>> clusterEventDrainEmitterRef,
                             AtomicReference<Function<String, DeparturePushObserver>> departurePushObserverRef,
@@ -291,14 +288,31 @@ public sealed interface ClusterEventsAssembly {
         // with no error anywhere. resolveAlertConfig(config) carries the operator's own section.
         // The rc4 merge produced NO conflict marker here; both sides compiled.
         alertManager.withAlertForwarder(resolveAlertConfig(config));
-        traceStore.bindTraceEventSink((operation, requestId, depth, durationMs, metadata) -> eventAggregator.emit(new ClusterEvent.TraceInjected(clusterEventsHlcClock.now(),
-                                                                                                                                                 ClusterEvent.Severity.INFO,
-                                                                                                                                                 "Injected trace: " + operation,
-                                                                                                                                                 metadata)));
+        traceStore.bindTraceEventSink(injectedTraceSink(eventAggregator::emit, clusterEventsHlcClock));
         traceStore.bindClusterEventsSource(() -> eventAggregator.events()
                                                                 .map(ClusterEventsAssembly::projectClusterTraceInjections));
 
         return Unit.unit();
+    }
+
+    /// The sink behind `POST /api/v1/traces/inject`: one cluster event per injected trace.
+    static InvocationTraceStore.TraceEventSink injectedTraceSink(Consumer<ClusterEvent> emit, HlcClock clock) {
+        return (operation, requestId, depth, durationMs, metadata) -> emit.accept(new ClusterEvent.TraceInjected(clock.now(),
+                                                                                                                 ClusterEvent.Severity.INFO,
+                                                                                                                 "Injected trace: " + operation,
+                                                                                                                 injectedTraceDetails(metadata)));
+    }
+
+    /// The sink runs on the injecting request's thread. `requestId` in these details is the injected trace's own id,
+    /// so the management request's correlation id travels as `managementRequestId`.
+    private static Map<String, String> injectedTraceDetails(Map<String, String> metadata) {
+        var origin = RequestOrigin.current();
+        var details = new LinkedHashMap<>(metadata);
+
+        details.put("requestedBy", origin.actor());
+        details.put("managementRequestId", origin.requestId());
+
+        return Map.copyOf(details);
     }
 
     /// What `eventStreams` reads from the assembly built so far.
@@ -446,7 +460,7 @@ public sealed interface ClusterEventsAssembly {
                                OperatorWarningCode.CLUSTER_EVENTS_REGISTRATION_REFUSED,
                                "system:cluster-events",
                                "system:cluster-events was not registered: {} — correct [replication.cluster_events] and re-apply the cluster config",
-                               cause.message());
+                               cause);
         alertManager.injectLocal(OperatorWarningCode.CLUSTER_EVENTS_REGISTRATION_REFUSED.code(),
                                  "CRITICAL",
                                  "system:cluster-events was not registered: " + cause.message()

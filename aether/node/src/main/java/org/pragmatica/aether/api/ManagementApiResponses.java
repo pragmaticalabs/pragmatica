@@ -184,8 +184,8 @@ public sealed interface ManagementApiResponses {
     /// on `GET /api/events` remains the timeline of when and what failed
     /// [mechanism: `ClusterEventAggregator.java:881-885` — `details.artifact` names the failed
     /// artifact; `MAX_RETAINED_EVENTS = 10_000` (`:139`) bounds retention for the whole
-    /// cluster-event stream, not per-artifact; `StatusRoutes.java:114-115` — the route accepts
-    /// only `sinceEpoch`/`sinceSeq`, no server-side artifact filter, so a caller must fetch and
+    /// cluster-event stream, not per-artifact; the `EVENTS` route in `StatusRoutes` accepts
+    /// only `since`, `code` and `severity`, no server-side artifact filter, so a caller must fetch and
     /// filter client-side on `details.artifact`]; `statusUrl`'s outcome record is the durable summary,
     /// not a replacement for the timeline. See `aether/docs/reference/management-api.md`
     /// `POST /api/blueprints/deploy`.
@@ -546,24 +546,6 @@ public sealed interface ManagementApiResponses {
                          long createdAt,
                          long updatedAt) {}
 
-    record AbTestListResponse(List<AbTestInfo> tests) {}
-
-    record AbTestInfo(String testId,
-                      String artifactBase,
-                      String baselineVersion,
-                      String state,
-                      int variantCount,
-                      long createdAt,
-                      long updatedAt) {}
-
-    record AbTestMetricsResponse(String testId, Map<String, AbTestVariantMetrics> variants, long collectedAt) {}
-
-    record AbTestVariantMetrics(String variant,
-                                String version,
-                                long requestCount,
-                                double errorRate,
-                                long avgLatencyMs) {}
-
     record ConfigSetResponse(String status, String key, String value) {}
 
     record ConfigRemovedResponse(String status, String key) {}
@@ -731,8 +713,8 @@ public sealed interface ManagementApiResponses {
     /// needs before scaling a multi-source cluster.
     record TopologyEntryInfo(String sourceName, String role, int count) {}
 
-    record ClusterConfigResponse(String tomlContent,
-                                 String clusterName,
+    /// The summary of the stored configuration, for every role. The text is in [ClusterConfigTextResponse] only.
+    record ClusterConfigResponse(String clusterName,
                                  String version,
                                  int coreCount,
                                  List<TopologyEntryInfo> desiredTopology,
@@ -741,6 +723,18 @@ public sealed interface ManagementApiResponses {
                                  String deploymentType,
                                  long configVersion,
                                  long updatedAt) {}
+
+    /// The stored configuration text with its summary, for `aether cluster export`. ADMIN only.
+    record ClusterConfigTextResponse(String tomlContent,
+                                     String clusterName,
+                                     String version,
+                                     int coreCount,
+                                     List<TopologyEntryInfo> desiredTopology,
+                                     int coreMin,
+                                     int coreMax,
+                                     String deploymentType,
+                                     long configVersion,
+                                     long updatedAt) {}
 
     record LoadBalancerStatusInfo(String type, String nodeId, String appEndpoint, String mgmtEndpoint) {}
 
@@ -999,14 +993,28 @@ public sealed interface ManagementApiResponses {
     /// action and refuses the plan on a mismatch, so the claim selects the check and never decides the outcome.
     record ApplyConfigRequest(String tomlContent, long expectedVersion, Option<ApplyRoute> route) {}
 
-    record ApplyConfigResponse(long configVersion, String clusterName, int coreCount, long updatedAt) {}
+    /// What happened to the stored configuration (#4480): an apply answers `STORED` or `UNCHANGED`, a preview
+    /// `WOULD_STORE` or `UNCHANGED`.
+    enum ApplyOutcome {
+        STORED,
+        UNCHANGED,
+        WOULD_STORE
+    }
 
+    record ApplyConfigResponse(long configVersion,
+                               String clusterName,
+                               int coreCount,
+                               long updatedAt,
+                               ApplyOutcome outcome) {}
+
+    /// Answers a preview, and an apply that had nothing to store.
     record DryRunResponse(String clusterName,
                           long fromVersion,
                           long toVersion,
                           List<String> plannedChanges,
                           int changeCount,
-                          int rejectedCount) {}
+                          int rejectedCount,
+                          ApplyOutcome outcome) {}
 
     /// Scale one (source, role) to `count` (RFC-0017 C1).
     ///

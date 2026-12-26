@@ -77,7 +77,6 @@ import org.pragmatica.aether.stream.StreamPartitionManager;
 import org.pragmatica.aether.stream.StreamReadRouter;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
@@ -172,7 +171,7 @@ class SliceRoutesScaleFloorTest {
 
         kvStore.process(kvStore.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(NodeId.nodeId("leader").unwrap(), 1)))));
         kvStore.process(kvStore.createBatch(List.<KVCommand<AetherKey>> of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(BLUEPRINT_ID),
-                                                                                                                      AppBlueprintValue.appBlueprintValue(EXPANDED)))));
+                                                                                                                      AppBlueprintValue.appBlueprintValue(EXPANDED, 1L)))));
 
         return kvStore;
     }
@@ -370,8 +369,6 @@ class SliceRoutesScaleFloorTest {
         public InvocationMetricsCollector invocationMetrics() { return unsupported("invocationMetrics"); }
         @Override
         public DeploymentManager deploymentManager() { return unsupported("deploymentManager"); }
-        @Override
-        public AbTestManager abTestManager() { return unsupported("abTestManager"); }
         @Override
         public HttpRouteRegistry httpRouteRegistry() { return unsupported("httpRouteRegistry"); }
         @Override

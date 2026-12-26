@@ -13,8 +13,10 @@ import java.util.Set;
 
 import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.vo.Currency;
 import org.pragmatica.lang.vo.Email;
 import org.pragmatica.lang.vo.IsoDateTime;
+import org.pragmatica.lang.vo.Money;
 import org.pragmatica.lang.vo.NonBlankString;
 import org.pragmatica.lang.vo.Url;
 import org.pragmatica.lang.vo.Uuid;
@@ -100,6 +102,7 @@ public sealed interface NodeCodecs {
         // #1596 owner-epoch provenance entries, nested in the catch-up response.
         all.addAll(org.pragmatica.aether.stream.provenance.ProvenanceCodecsStream.CODECS);
         all.addAll(org.pragmatica.aether.stream.forward.ForwardCodecsStream.CODECS);
+        all.addAll(org.pragmatica.aether.stream.rpc.RpcCodecsStream.CODECS);
         // #386 durable pub-sub wire types (TopicEventEnvelope on `topic:<address>` streams,
         // DlqEnvelope on their `.dlq` streams) — MAILBOX-announced 2026-08-28 before this line.
         all.addAll(org.pragmatica.aether.stream.topic.TopicCodecsStream.CODECS);
@@ -135,6 +138,12 @@ public sealed interface NodeCodecs {
         types.add(NonBlankString.class);
         types.add(Uuid.class);
         types.add(IsoDateTime.class);
+        types.add(Currency.class);
+        types.add(Money.class);
+        // Every type named by @CodecFor is on this list, so a node does not boot without a codec for it (#4459).
+        types.add(URI.class);
+        types.add(UUID.class);
+        types.add(OffsetDateTime.class);
 
         return types;
     }

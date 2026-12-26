@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
+import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
@@ -95,13 +96,33 @@ class DeposedRollbackTest {
     @Test
     void aFatalFailureWhileLeading_restoresThePreviousBlueprintWithItsDeclaredRoutes() {
         var routes = Map.of(ORDERS, List.of(DeclaredRoute.declaredRoute("GET", "/orders/{id}")));
-        var first = AppBlueprintValue.appBlueprintValue(FIRST.blueprint(), false, "attempt-1", routes);
+        var first = AppBlueprintValue.appBlueprintValue(FIRST.blueprint(), false, "attempt-1", routes, 1L);
         var h = active();
 
         republished(h, first).fails(ORDERS_V2, true);
         h.drain();
 
         assertThat(committedBlueprint(h).map(AppBlueprintValue::declaredRoutes)).isEqualTo(Option.some(routes));
+    }
+
+    // #4397: the restored blueprint keeps the `schema_required` it was published with
+    // Red when: the rollback rebuilds the previous ExpandedBlueprint without the value.
+    @Test
+    void aFatalFailureWhileLeading_restoresThePreviousBlueprintWithItsSchemaRequiredFalse() {
+        var published = FIRST.blueprint();
+        var optedOut = ExpandedBlueprint.expandedBlueprint(published.id(),
+                                                           published.loadOrder(),
+                                                           published.resourcesConfig(),
+                                                           published.securityOverrides(),
+                                                           false);
+        var h = active();
+
+        republished(h, AppBlueprintValue.appBlueprintValue(optedOut, false, "attempt-1", Map.of(), 1L))
+            .fails(ORDERS_V2, true);
+        h.drain();
+
+        assertThat(h.submits(SubmitKind.ROLLBACK)).hasSize(1);
+        assertThat(committedBlueprint(h).map(value -> value.blueprint().schemaRequired())).isEqualTo(Option.some(false));
     }
 
     // CF-1, #2593 committedLeaderRecordNamesAnotherNode_noRollbackIsSubmitted

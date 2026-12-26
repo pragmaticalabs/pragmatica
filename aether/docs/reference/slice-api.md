@@ -96,6 +96,51 @@ public interface BadService {
 }
 ```
 
+### Types in Signatures and Records
+
+A slice signature and the records it reaches travel between nodes, so each type needs a codec on the receiving node.
+
+| Use | Types |
+|-----|-------|
+| Java language | primitives and their boxes, `String`, `byte[]`, your own `enum`, records and sealed interfaces |
+| Numbers | `java.math.BigInteger`, `java.math.BigDecimal` |
+| Time | `Instant`, `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `ZonedDateTime`, `ZoneId`, `ZoneOffset`, `Duration`, `Period` (all in `java.time`) |
+| Identifiers and locale | `java.util.UUID`, `java.net.URI`, `java.util.Locale`, `java.util.Currency` |
+| Containers | `java.util.List`, `Set`, `Map`, `org.pragmatica.lang.Option`, `Result`, `Unit` |
+
+The sending node refuses a `Locale` that its language tag cannot carry, and a `URI` whose string does not read back
+equal (such as a relativized `b:c`). The receiving node refuses a `Set` or `Map` that holds fewer elements or keys on
+arrival than were sent, which happens when two of them arrive equal. A `String` with an unpaired surrogate arrives with
+`?` in its place, and a `java.net.InetSocketAddress` arrives unresolved (below); every other `String` arrives equal.
+
+These have no codec on purpose. Declare the replacement:
+
+| Not supported | Declare |
+|---------------|---------|
+| `java.util.Date`, `java.sql.Timestamp` | `java.time.Instant` |
+| `java.util.Optional`, `OptionalInt`, `OptionalLong`, `OptionalDouble` | `org.pragmatica.lang.Option` |
+| `java.net.URL` (its `equals` resolves host names) | `java.net.URI` |
+| `java.net.InetAddress` | `String` |
+
+A `java.net.InetSocketAddress` arrives unresolved, so not equal to a resolved one that was sent: send the host and the
+port instead (the build warns).
+
+The build warns for a type without a codec that a signature names or reaches, and names the type and the path to it.
+It does not warn for:
+
+- `Object`, an unbounded `?` and a method's own type variable;
+- `Patch<T>`, which is not covered and has no codec;
+- an interface or abstract class that a supported type implements, such as `Number`, `CharSequence` or `Collection`: a
+  value crosses only if its class is supported;
+- interfaces and abstract classes from `org.pragmatica` packages, such as `Cause`;
+- your own types, and `org.pragmatica` ones, that a signature names directly: the slice fails to load if the node has no
+  codec for a concrete class, and an interface or abstract class is not checked;
+- `SecurityContext` and `Principal` parameters, which do not travel.
+
+Declare a collection as `List`, `Set` or `Map`. A subtype (`ArrayList`, `TreeMap`, `SortedSet`, your own subclass) is
+written by the interface's codec and read back as its value, so a call that crosses nodes fails. The build warns and
+names the type and the path to it.
+
 ## @ResourceQualifier Meta-Annotation
 
 ```java
@@ -349,10 +394,6 @@ instances = 3
 | `[[slices]]` | Array of slice entries |
 | `artifact` | Full Maven coordinates (groupId:artifactId:version) |
 | `instances` | Number of instances to deploy (default: 3). At least 3; fewer is refused when the blueprint is parsed (#1495), so one drain or node failure leaves a slice at two or more instances `[mechanism: placement puts at most one instance of a slice on a node]` |
-| `timeout_ms` | Request timeout in milliseconds (optional) |
-| `memory_mb` | Memory allocation per instance (optional) |
-| `load_balancing` | Load balancing strategy: `round_robin`, `least_connections` (optional) |
-| `affinity_key` | Request field for sticky routing (optional) |
 
 Slices are listed in **topological order** (dependencies before dependents).
 
@@ -374,18 +415,6 @@ For a slice named `OrderService`, create `src/main/resources/slices/OrderService
 [blueprint]
 # Required: number of slice instances
 instances = 3
-
-# Optional: request timeout in milliseconds
-timeout_ms = 30000
-
-# Optional: memory allocation per instance
-memory_mb = 512
-
-# Optional: load balancing strategy
-load_balancing = "round_robin"
-
-# Optional: request field for sticky routing
-affinity_key = "customerId"
 ```
 
 ### Configuration Properties
@@ -393,19 +422,11 @@ affinity_key = "customerId"
 | Section | Property | Type | Default | Description |
 |---------|----------|------|---------|-------------|
 | `[blueprint]` | `instances` | int | `3` | Number of slice instances (at least 3, see above) |
-| `[blueprint]` | `timeout_ms` | int | - | Request timeout |
-| `[blueprint]` | `memory_mb` | int | - | Memory per instance |
-| `[blueprint]` | `load_balancing` | string | - | Load balancing strategy |
-| `[blueprint]` | `affinity_key` | string | - | Field for sticky routing |
 
 ### Default Behavior
 
 If no config file exists for a slice, defaults are used:
 - `instances = 3`
-- No timeout (uses runtime default)
-- No memory limit
-- Default load balancing
-- No affinity
 
 The plugin logs an info message when using defaults.
 
@@ -477,7 +498,10 @@ mvn jbct:generate-blueprint
 |-----------|----------|---------|-------------|
 | blueprintFile | `jbct.blueprint.output` | `target/blueprint.toml` | Output file path |
 | blueprintId | `jbct.blueprint.id` | Project GAV | Blueprint identifier |
+| additionsFile | `jbct.blueprint.additions` | `src/main/blueprint/additions.toml` | TOML written into the generated blueprint, for `[deployment]`, `[security]` and `[security.overrides]`; `id`, `version`, `slices`, unknown sections and quoted top-level keys containing a dot fail the build. A missing default file changes nothing; a named file must exist |
 | skip | `jbct.skip` | `false` | Skip execution |
+
+For the additions file, the build checks form and section names, publishing checks the values.
 
 ### jbct:verify-slice
 

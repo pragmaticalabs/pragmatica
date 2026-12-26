@@ -60,9 +60,7 @@ class ManagementParameterErrorStatusTest {
                          Case.of(ManagementRoute.STREAMS_EVENTS, path(ADDRESS, "events"), Map.of("fromOffset", List.of("abc"))),
                          Case.of(ManagementRoute.STREAMS_EVENTS, path(ADDRESS, "events"), Map.of("maxEvents", List.of("abc"))),
                          Case.of(ManagementRoute.STREAMS_LIST, List.of(), Map.of("limit", List.of("abc"))),
-                         Case.of(ManagementRoute.STREAM_REPLICAS_LOCAL, List.of("orders", "abc"), Map.of()),
-                         Case.of(ManagementRoute.EVENTS, List.of(), Map.of("sinceEpoch", List.of("abc"))),
-                         Case.of(ManagementRoute.EVENTS, List.of(), Map.of("sinceSeq", List.of("abc"))));
+                         Case.of(ManagementRoute.STREAM_REPLICAS_LOCAL, List.of("orders", "abc"), Map.of()));
     }
 
     @TestFactory

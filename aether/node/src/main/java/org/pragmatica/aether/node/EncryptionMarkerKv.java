@@ -18,10 +18,12 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.utils.Causes;
 
 
 /// DHT Wave 1 D6 (U5): the node's Core KV as the encryption-marker check sees it. The marker of a DHT namespace is
@@ -123,9 +125,28 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
     /// the caller treats as retryable (C-D6MODE-1 Q6).
     public Promise<Option<EncryptionMarkerValue>> committedModeAfterWriting(EncryptionMarkerKey key,
                                                                             EncryptionMarkerValue own) {
-        return readable(key).flatMap(_ -> mark(key, own))
-                       .flatMap(_ -> ownWriteVisible(key))
-                       .map(_ -> marker(key));
+        return readable(key).flatMap(_ -> writing(key, own));
+    }
+
+    private Promise<Option<EncryptionMarkerValue>> writing(EncryptionMarkerKey key, EncryptionMarkerValue own) {
+        return mark(key, own).flatMap(_ -> ownWriteVisible(key))
+                   .map(_ -> marker(key));
+    }
+
+    /// C-RHA2-L2 am3: the open sequence after a write of `own` whose outcome is unknown. [#readable], then the committed marker
+    /// if this node holds one, with no second write; absent, `own` is written as in [#committedModeAfterWriting]. A worker's
+    /// replica may lack a marker that did commit; the repeat is then refused or changes nothing, because the key is write-once.
+    public Promise<Option<EncryptionMarkerValue>> committedModeOrWriting(EncryptionMarkerKey key,
+                                                                         EncryptionMarkerValue own) {
+        return readable(key).flatMap(_ -> heldOrWriting(key, own));
+    }
+
+    private Promise<Option<EncryptionMarkerValue>> heldOrWriting(EncryptionMarkerKey key, EncryptionMarkerValue own) {
+        var held = marker(key);
+
+        return held.isPresent()
+               ? Promise.success(held)
+               : writing(key, own);
     }
 
     /// Commits `value` under `key` through consensus as a fenced write: `key` is `FencedWriteOnly` and write-once, so a
@@ -227,6 +248,25 @@ public record EncryptionMarkerKv(KVStore<AetherKey, AetherValue> kvStore,
             @Override
             public String message() {
                 return "encryption-marker read deferred: this node's own mode write is not yet visible in its replica";
+            }
+        }
+
+        /// A worker's forwarded marker write got no answer (C-RHA2-L2 am3): it may have committed. `origin` is the forwarder's
+        /// terminal cause; this one is not terminal, whatever the origin says, because the check re-reads the marker before it
+        /// writes again and the key is write-once.
+        @SuppressWarnings("JBCT-CAUSE-04")
+        record WriteOutcomeUnknown(Cause origin, String message) implements MarkerReadPending, Cause.Wrapped {
+            /// The origin travels as a component and is not printed.
+            static final Fn1<WriteOutcomeUnknown, Cause> FACTORY = Causes.forOneValue("encryption-marker write got no answer and may have committed; the committed marker is read again before another write",
+                                                                                      WriteOutcomeUnknown::new);
+
+            static WriteOutcomeUnknown writeOutcomeUnknown(Cause origin) {
+                return FACTORY.apply(origin);
+            }
+
+            @Override
+            public boolean isTerminal() {
+                return false;
             }
         }
 

@@ -41,8 +41,15 @@ public interface BlueprintExpander {
                           .map(loadOrder -> ExpandedBlueprint.expandedBlueprint(blueprint.id(),
                                                                                 loadOrder,
                                                                                 Option.none(),
-                                                                                blueprint.securityOverrides()))
+                                                                                blueprint.securityOverrides(),
+                                                                                schemaRequired(blueprint)))
                           .async();
+    }
+
+    private static boolean schemaRequired(Blueprint blueprint) {
+        return blueprint.deploymentConfig()
+                        .map(DeploymentConfig::schemaRequired)
+                        .or(true);
     }
 
     private static Map<Artifact, SliceSpec> collectExplicitSlices(Blueprint blueprint) {

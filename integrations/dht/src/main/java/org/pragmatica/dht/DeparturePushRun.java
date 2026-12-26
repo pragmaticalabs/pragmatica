@@ -17,6 +17,7 @@ package org.pragmatica.dht;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -40,7 +41,6 @@ import java.util.stream.Stream;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.dht.storage.KeyStamp;
-import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -50,6 +50,7 @@ import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.utility.IdGenerator;
 
 import org.slf4j.Logger;
@@ -92,10 +93,11 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// desired pages {(t, k): t in [#owedTargets](k)}, cancels every live page whose target is owed none of its keys (it stays
 /// registered, so its late ack still counts), and registers the missing ones.
 ///
-/// **Inventory and the fence (#3345 R4, marked guess G3).** Owed is frozen at the fence: owed keys are the keys of the first
-/// inventory plus keys a later re-read finds whose stamp's HLC wall time is before the window's `drainStartMillis`. Anything else a
-/// re-read finds came from a current holder through anti-entropy and is not owed. A key a page read no longer finds is ABSENT: it
-/// does not block the exit attempt, whose re-read drops it (a removed key is never reported delivered) or finds it again.
+/// **Inventory (#3256).** Owed keys are the keys of the first inventory. No key joins later: the storage is closed to writes before
+/// it is read ([DHTRebalancer#pushOnDeparture]), and the close waits for the writes in progress. What stays open is the undo of a
+/// writer's own accept, which can put back an earlier entry of a key or remove it; so an exit attempt re-reads the stamps. A key a
+/// page read no longer finds is ABSENT: it does not block the exit attempt, whose re-read drops it (a removed key is never reported
+/// delivered).
 ///
 /// **Exit.** When nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is empty send an EMPTY page to every
 /// distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
@@ -109,8 +111,12 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// at the close no passed probe covers yet, waits at most `resendAfter` (a silent probe is sent again while that time lasts), and
 /// resolves with its owed set: a key whose holder passed that probe is delivered, any other is owed; a probe the deadline cuts
 /// short is no lost holder and covers nothing ([#onDeadline]). The cost: a deadline close may resolve up to one `resendAfter`
-/// after the attempts deadline. This is the one resolve point of this step besides a passed exit. Classification (S) of a key as SOLE (`|currentSet \ L| - |L \ ring| <= 0` at
-/// the time it entered the inventory) only shapes the events: `onSoleCopyAtRisk` once, at plan time when a sole key has no
+/// after the attempts deadline. This is the one resolve point of this step besides a passed exit.
+///
+/// **At risk (#3256).** An owed key is AT RISK (a sole copy) unless this run has evidence that a node outside L holds it: a counted
+/// copy there and, at a close, a probe passed since ([#evidenced]). A ring owner this run never heard from is no evidence, so a key
+/// may be reported at risk while such an owner holds it; the reverse is what the report must never do. The events follow it:
+/// `onSoleCopyAtRisk` once, at plan time when a sole key has no
 /// deliverer or the window is already used up (or the inventory was not enumerated), else at the deadline when a sole key is
 /// owed; `onSoleCopyDelivered` at the end iff it was raised and no sole key is owed, `onIncompleteReport` at the end iff anything
 /// is owed. After a halt nothing more is sent or raised, and the run resolves within one `resendAfter` of it.
@@ -151,13 +157,16 @@ final class DeparturePushRun {
     /// One inventory key. Guarded by `transitions`.
     static final class DepartureKey {
         private KeyStamp stamp;
-        private final boolean sole;
         private boolean absent;
         private boolean undeliverable;
 
-        private DepartureKey(KeyStamp stamp, boolean sole) {
+        private DepartureKey(KeyStamp stamp) {
             this.stamp = stamp;
-            this.sole = sole;
+        }
+
+        private void restamp(KeyStamp read) {
+            stamp = read;
+            absent = false;
         }
 
         String hex() {
@@ -419,63 +428,35 @@ final class DeparturePushRun {
 
     /// Under `transitions`: the first inventory, every key owed.
     private Unit enumerate(List<KeyStamp> stamps) {
-        var ringNodes = Set.copyOf(node.ring().nodes());
-        var leaving = leavingSet();
-
         stamps.forEach(stamp -> inventory.put(HEX.formatHex(stamp.key()),
-                                              classify(stamp, ringNodes, leaving)));
+                                              new DepartureKey(stamp)));
         enumeratedKeys = inventory.size();
 
         return Unit.unit();
     }
 
-    /// Classification (S): SOLE when no node outside L can be shown to hold the key. A leaving node already gone from the ring
-    /// vacated a slot that a node which never held the key may now fill, so each one is subtracted; the bound errs toward "sole".
-    private DepartureKey classify(KeyStamp stamp, Set<NodeId> ringNodes, Set<NodeId> leaving) {
-        var survivors = new HashSet<>(node.ring().nodesFor(stamp.key(), replicationFactor));
-
-        survivors.removeAll(leaving);
-        var pruned = leaving.stream().filter(member -> !ringNodes.contains(member)).count();
-
-        return new DepartureKey(stamp, survivors.size() - pruned <= 0);
-    }
-
-    /// Under `transitions`: a re-read at an exit attempt (R4, G3). A known key takes the stamp read now (a newer stamp is owed again)
-    /// and is no longer absent; a key the re-read misses was removed meanwhile and leaves the inventory, never delivered; a new key is
-    /// owed only when its stamp predates the fence.
+    /// Under `transitions`: a re-read at an exit attempt, after which the inventory follows an undone write. A key takes the stamp read
+    /// now (another stamp is owed again) and is no longer absent; a key the re-read misses was removed meanwhile and leaves the
+    /// inventory, never delivered.
     private Unit reread(List<KeyStamp> stamps) {
-        var ringNodes = Set.copyOf(node.ring().nodes());
-        var leaving = leavingSet();
         var read = new HashMap<String, KeyStamp>();
 
         stamps.forEach(stamp -> read.put(HEX.formatHex(stamp.key()),
                                          stamp));
         inventory.keySet().retainAll(read.keySet());
-        read.forEach((hex, stamp) -> mergeRead(hex, stamp, ringNodes, leaving));
+        inventory.forEach((hex, key) -> key.restamp(read.get(hex)));
 
         return Unit.unit();
     }
 
-    private void mergeRead(String hex, KeyStamp stamp, Set<NodeId> ringNodes, Set<NodeId> leaving) {
-        var known = inventory.get(hex);
-
-        if (known != null) {
-            known.stamp = stamp;
-            known.absent = false;
-        } else if (beforeFence(stamp)) {
-            inventory.put(hex, classify(stamp, ringNodes, leaving));
-            enumeratedKeys++;
-        }
-    }
-
-    private boolean beforeFence(KeyStamp stamp) {
-        return HlcTimestamp.physicalMillis(stamp.version()) < window.drainStartMillis();
-    }
-
+    /// Under `transitions`, L as it is NOW: the drain set this node was told, itself, and every target that answered "draining"
+    /// ([#lost]). That answer may come before the drain set names the target; without it a key whose only deliverer refused would
+    /// have no other target planned.
     private Set<NodeId> leavingSet() {
         var leaving = new HashSet<>(drainSet.get());
 
         leaving.add(node.nodeId());
+        leaving.addAll(lost);
 
         return Set.copyOf(leaving);
     }
@@ -517,27 +498,28 @@ final class DeparturePushRun {
     /// \* called by the topology listener after each ring change: d's ring is no longer the V it observed) and an exit attempt
     /// \* that does not close (Claim, then afterReread re-reads the inventory and re-plans, and the key is not Safe in that
     /// \* observation: probeTargets is empty, the exit reopens and the re-plan's pages carry on; an exit that closes is Halt).
-    /// \* A holder lost to a "draining" nack or a token mismatch is the fourth trigger; the model's receivers never send either,
-    /// \* so it is not modelled.
+    /// \* A target that refused with a "draining" nack is the fourth trigger (Relearn: it joins L; #3256). An exit whose probe is
+    /// \* refused loses that holder the same way (`refused`). A token mismatch is not modelled: no receiver here restarts.
     /// \* observeView takes V (the ring) and L (the drain set d received, and self) together; every target, deliverer and Safe
     /// \* decision until the next re-plan comes from them. A holder outside V counts no more (Held). The key is owed to every
     /// \* target that is not a holder (owedTargets): a live page to such a target stays, any other page of d is cancelled
     /// \* (keepOrCancel; a cancelled page's late ack is not modelled: it only adds a holder whose copy is real), and an owed target
     /// \* without a page gets one. rf is fixed when the run is built (DHTRebalancer.pushOnDeparture).
-    /// Replanned(d, start, exit) ==
+    /// Replanned(d, start, exit, refused) ==
     ///     LET R    == Ring(d)
     ///         excl == Excl(d)
     ///         rf   == IF start THEN RFOf(R) ELSE rfAt[d]
-    ///         own  == IF start \/ exit THEN store[d] ELSE inv[d]
+    ///         own  == IF start THEN store[d] ELSE IF exit THEN Reread(d) ELSE inv[d]
     ///         held == Held(d, R)
     ///         tgts == IF own THEN DrainTargets(R, d, excl, rf) ELSE {}
     ///     IN /\ view' = [view EXCEPT ![d] = R]
     ///        /\ leaving' = [leaving EXCEPT ![d] = excl]
     ///        /\ rfAt' = [rfAt EXCEPT ![d] = rf]
     ///        /\ inv' = [inv EXCEPT ![d] = own]
-    ///        /\ acked' = [acked EXCEPT ![d] = held]
+    ///        /\ acked' = [acked EXCEPT ![d] = held \ refused]
+    ///        /\ lost' = [lost EXCEPT ![d] = @ \cup refused]
     ///        /\ claimed' = IF Fix("replan") THEN claimed ELSE [claimed EXCEPT ![d] = tgts]
-    ///        /\ pages' = {p \in pages : p.from # d} \cup {Page(d, t) : t \in tgts \ held}
+    ///        /\ pages' = {p \in pages : p.from # d} \cup {Page(d, t) : t \in (tgts \ held) \ lost[d]}
     ///        /\ deliverers' = [deliverers EXCEPT ![d] = IF own THEN Deliverers(R, d, excl, rf) ELSE {}]
     ///        \* Without `exit` the plan reports a key with no target delivered when it is replicated (before #3576).
     ///        /\ delivered' = IF start /\ ~Fix("exit")
@@ -562,14 +544,17 @@ final class DeparturePushRun {
     ///                /\ deliverers' = [deliverers EXCEPT ![d] = dl]
     ///                /\ delivered' = IF Fix("exit") THEN delivered
     ///                                ELSE [delivered EXCEPT ![d] = @ \/ dl \cap acked[d] # {}]
-    ///        /\ UNCHANGED <<rfAt, inv>>
+    ///        /\ UNCHANGED <<rfAt, inv, lost>>
     /// Replan(d) ==
     ///     /\ phase[d] \in {"draining", "pushing"}
     ///     /\ LET start == phase[d] = "draining"
     ///            exit  == Fix("exit") /\ ~start /\ Claim(d) /\ ~ExitSafe(d)
-    ///        IN /\ start \/ exit \/ view[d] # Ring(d)
-    ///           /\ IF start \/ Fix("replan") THEN Replanned(d, start, exit) ELSE Retargeted(d)
-    ///     /\ phase' = [phase EXCEPT ![d] = "pushing"]
+    ///            refused == IF exit THEN {t \in SafeBy(d, Ring(d), ExitL(d)) : Refuses(t)} ELSE {}
+    ///        IN /\ start \/ exit \/ view[d] # Ring(d) \/ Relearn(d)
+    ///           /\ IF start \/ Fix("replan") THEN Replanned(d, start, exit, refused) ELSE Retargeted(d)
+    ///     \* The start is close, wait and first inventory in one step. The known-bad `closelate` lists first and closes in Close.
+    ///     /\ phase' = [phase EXCEPT ![d] = IF phase[d] = "draining" /\ Fix("close") /\ ~Fix("closefirst")
+    ///                                      THEN "listed" ELSE "pushing"]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, strayNack>>
     /// ```
     private Plan replan() {
@@ -673,12 +658,25 @@ final class DeparturePushRun {
         }
     }
 
-    /// Under `transitions`: Safe(k) = k is safe at one of its deliverers. A close condition only (the exit, the deadline): never a
-    /// reason to cancel a page ([#owedTargets] decides that).
-    private boolean isSafe(DepartureKey key, Targets targets, boolean atClose) {
-        return targets.deliverers()
-                      .stream()
-                      .anyMatch(target -> safe(key, target, atClose));
+    /// Under `transitions`: Safe(k) = k is safe at one of its deliverers outside `leaving`. A close condition only (the exit, the
+    /// deadline): never a reason to cancel a page ([#owedTargets] decides that).
+    private boolean isSafe(DepartureKey key, Set<NodeId> leaving, boolean atClose) {
+        return safeAtAny(key,
+                         drainTargets(key.stamp.key()).deliverers(),
+                         leaving,
+                         atClose);
+    }
+
+    /// Under `transitions`: whether this run has evidence that a node outside `leaving` holds `key` at its current stamp: a counted
+    /// copy, at a close also a probe passed since. The ring naming an owner is none.
+    private boolean evidenced(DepartureKey key, Set<NodeId> leaving, boolean atClose) {
+        return safeAtAny(key, holders.keySet(), leaving, atClose);
+    }
+
+    private boolean safeAtAny(DepartureKey key, Collection<NodeId> candidates, Set<NodeId> leaving, boolean atClose) {
+        return candidates.stream()
+                         .filter(target -> !leaving.contains(target))
+                         .anyMatch(target -> safe(key, target, atClose));
     }
 
     /// Under `transitions`, I2, the ONE safe predicate: `target` is in the observed V, its holder record belongs to its current
@@ -692,13 +690,16 @@ final class DeparturePushRun {
                                               .isPresent();
     }
 
-    /// Under `transitions`: every key not Safe (at a close: not Safe through a probe passed since its ack).
+    /// Under `transitions`: every key not Safe. At a close: not Safe through a probe passed since its ack, at a node outside L as it is
+    /// NOW, so a node told to leave since the last observation is not relied on.
     private List<DepartureKey> owed(boolean atClose) {
+        var leaving = atClose
+                      ? leavingSet()
+                      : observedLeaving;
+
         return inventory.values()
                         .stream()
-                        .filter(key -> !isSafe(key,
-                                               drainTargets(key.stamp.key()),
-                                               atClose))
+                        .filter(key -> !isSafe(key, leaving, atClose))
                         .toList();
     }
 
@@ -905,7 +906,8 @@ final class DeparturePushRun {
                                                                  entries,
                                                                  true,
                                                                  List.copyOf(underTransitions(() -> observedLeaving)),
-                                                                 List.copyOf(underTransitions(() -> view))))
+                                                                 List.copyOf(underTransitions(() -> view))),
+                            remainingUntil(until))
                       .timeout(remainingUntil(until))
                       .recover(_ -> new WriteOutcome.ConnectionDead(page.target))
                       .map(outcome -> new Dispatched(attempt, outcome));
@@ -1047,7 +1049,7 @@ final class DeparturePushRun {
             onHalt();
         }
 
-        return ! underTransitions(() -> mayAct(page)) || isClosed() || System.nanoTime() >= until;
+        return ! underTransitions(() -> mayAct(page)) || isClosed() || Time.nanos() >= until;
     }
 
     /// I2: a data page every key of which is already safe at its target is not sent (nor resent).
@@ -1157,10 +1159,12 @@ final class DeparturePushRun {
         }
     }
 
-    /// Under `transitions`.
+    /// Under `transitions`. No exit starts once the attempts deadline passed, by the clock [#probeStopped] reads: its probes end
+    /// unsent at once, and each end would start the next exit in the same call stack until the deadline timer ran.
     private boolean claimExit() {
-        var ready = !closed && !closing && !exitInFlight && pages.stream().noneMatch(this::liveInChain) && owed(false).stream()
-                                                                                                               .allMatch(key -> key.absent);
+        var ready = !closed && !closing && !exitInFlight && Time.nanos() < attemptsDeadline && pages.stream()
+                                                                                                    .noneMatch(this::liveInChain) && owed(false).stream()
+                                                                                                                                         .allMatch(key -> key.absent);
 
         exitInFlight = exitInFlight || ready;
 
@@ -1368,18 +1372,22 @@ final class DeparturePushRun {
                : Option.some(uncoveredHolders());
     }
 
-    /// Under `transitions`: every holder Safe would rely on for a key owed at a close, with an ack for it no passed probe covers.
+    /// Under `transitions`: every holder outside L of a key owed at a close: a passed probe delivers the key at a deliverer, and shows
+    /// at any other holder that this node's copy is not the only one.
     private Set<NodeId> uncoveredHolders() {
+        var leaving = leavingSet();
+
         return owed(true).stream()
-                   .flatMap(key -> drainTargets(key.stamp.key()).deliverers()
-                                               .stream()
-                                               .filter(target -> safe(key, target, false)))
+                   .flatMap(key -> holders.keySet()
+                                          .stream()
+                                          .filter(target -> !leaving.contains(target))
+                                          .filter(target -> safe(key, target, false)))
                    .collect(Collectors.toSet());
     }
 
     /// The pre-exit probe path with the probe deadline as its bound; an empty set closes at once.
     private Unit probeAtDeadline(Set<NodeId> uncovered) {
-        var until = System.nanoTime() + tuning.resendAfter().nanos();
+        var until = Time.nanos() + tuning.resendAfter().nanos();
         var mark = transition(this::nextMark);
         var probes = transition(() -> registerProbes(uncovered));
 
@@ -1423,7 +1431,8 @@ final class DeparturePushRun {
     /// \*   inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets, probe,
     /// \*   closeIfClean). A page that re-plan registered does not hold the close (closeUnder drops it);
     /// \* - the deadline with nothing it could still send (`stuck`, closeUnder from onDeadline): no live page, the observation
-    /// \*   current, and no deliverer in it, so the key stays owed until the attempts deadline closes the run with it owed;
+    /// \*   current, no refusal still to re-plan, and no deliverer in it but refused ones, so the key stays owed until the attempts
+    /// \*   deadline closes the run with it owed;
     /// \* - with `Deadline`, the deadline at any point (onDeadline, a halted window, a page failed for good), from the last
     /// \*   observation: no re-read.
     /// \* Without `exit` (the code before #3576): the run halts once no page is pending, and the report is what the acks set
@@ -1432,12 +1441,12 @@ final class DeparturePushRun {
     ///     /\ phase[d] = "pushing"
     ///     /\ LET clean == Claim(d) /\ ExitSafe(d)
     ///            stuck == /\ \A p \in pages : p.from # d
-    ///                     /\ view[d] = Ring(d)
+    ///                     /\ view[d] = Ring(d) /\ ~Relearn(d)
     ///                     /\ inv[d] /\ SafeBy(d, view[d], leaving[d]) = {}
-    ///                     /\ Deliverers(view[d], d, leaving[d], rfAt[d]) = {}
+    ///                     /\ Deliverers(view[d], d, leaving[d], rfAt[d]) \ lost[d] = {}
     ///        IN /\ IF Fix("exit") THEN Deadline \/ clean \/ stuck ELSE Deadline \/ \A p \in pages : p.from # d
     ///           /\ delivered' = IF ~Fix("exit") THEN delivered
-    ///                           ELSE [delivered EXCEPT ![d] = IF clean THEN store[d] /\ SafeAt(d, Ring(d), ExitL(d))
+    ///                           ELSE [delivered EXCEPT ![d] = IF clean THEN Reread(d) /\ SafeAt(d, Ring(d), ExitL(d))
     ///                                                          ELSE inv[d] /\ SafeAt(d, view[d], leaving[d])]
     ///     /\ phase' = [phase EXCEPT ![d] = "halted"]
     ///     /\ store' = [store EXCEPT ![d] = FALSE]
@@ -1452,6 +1461,7 @@ final class DeparturePushRun {
     ///     /\ rfAt' = [rfAt EXCEPT ![d] = 0]
     ///     /\ claimed' = [claimed EXCEPT ![d] = {}]
     ///     /\ deliverers' = [deliverers EXCEPT ![d] = {}]
+    ///     /\ lost' = [lost EXCEPT ![d] = {}]
     ///     /\ acked' = [acked EXCEPT ![d] = {}]
     ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, strayNack>>
     /// ```
@@ -1462,7 +1472,8 @@ final class DeparturePushRun {
 
         closed = true;
         var owed = owed(true);
-        var sole = owed.stream().filter(key -> key.sole).toList();
+        var leaving = leavingSet();
+        var sole = owed.stream().filter(key -> !evidenced(key, leaving, true)).toList();
         var report = new DeparturePushReport(sole.size(),
                                              owed.size() - sole.size(),
                                              true,
@@ -1529,12 +1540,12 @@ final class DeparturePushRun {
     /// Under `transitions`: a sole owed key without a deliverer can never be shown safe, and a window already used up delivers
     /// nothing.
     private Unit raiseAtPlan() {
-        var soleOwed = owed(false).stream().filter(key -> key.sole).toList();
+        var soleOwed = owed(false).stream().filter(key -> !evidenced(key, observedLeaving, false)).toList();
         var unpushable = soleOwed.stream().anyMatch(key -> drainTargets(key.stamp.key()).deliverers()
                                                                        .isEmpty());
 
         return ! closed && !window.halted()
-                                  .getAsBoolean() && !soleOwed.isEmpty() && (unpushable || System.nanoTime() >= attemptsDeadline)
+                                  .getAsBoolean() && !soleOwed.isEmpty() && (unpushable || Time.nanos() >= attemptsDeadline)
                ? raiseAtRisk(soleOwed)
                : Unit.unit();
     }
@@ -1585,7 +1596,7 @@ final class DeparturePushRun {
     /// The events are awaited until the window's deadline, or for `eventDeliveryWait` when that leaves less (a late quiesce, E4),
     /// but never past `eventFloorNanos`. FER: an event still in flight then is not awaited further; the halt must not wait on it.
     private Promise<DeparturePushReport> awaitEvents(DeparturePushReport report) {
-        var now = System.nanoTime();
+        var now = Time.nanos();
         var eventsDeadline = Math.max(window.deadlineNanos(),
                                       Math.min(now + tuning.eventDeliveryWait().nanos(),
                                                window.eventFloorNanos()));
@@ -1633,7 +1644,7 @@ final class DeparturePushRun {
     }
 
     private static long remainingNanos(long deadline) {
-        return Math.max(0, deadline - System.nanoTime());
+        return Math.max(0, deadline - Time.nanos());
     }
 
     private static TimeSpan remainingUntil(long deadline) {

@@ -6,13 +6,15 @@ package org.pragmatica.aether.cli.cluster;
 import java.time.Instant;
 import java.util.concurrent.Callable;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.cli.ExitCode;
 import org.pragmatica.aether.cli.OutputFormat;
 import org.pragmatica.aether.cli.OutputFormatter;
 import org.pragmatica.aether.cli.OutputOptions;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.utils.Causes;
 
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -20,15 +22,13 @@ import picocli.CommandLine.Mixin;
 import picocli.CommandLine.Option;
 import tools.jackson.databind.JsonNode;
 
-import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_CONFIG_GET;
+import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_CONFIG_TEXT_GET;
 import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_STATUS;
 
 
-@Command(name = "export", description = "Export cluster configuration (default: TOML body; --format json emits the JSON envelope)")
+@Command(name = "export", description = "Export cluster configuration, needs an ADMIN key (default: TOML body; --format json emits the JSON envelope)")
 @SuppressWarnings("JBCT-RET-01")
 class ClusterExportCommand implements Callable<Integer> {
-    private static final JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
     @Option(names = "--with-status", description = "Include runtime state as comments (TOML output only)")
     private boolean withStatus;
 
@@ -41,7 +41,8 @@ class ClusterExportCommand implements Callable<Integer> {
     @Override
     public Integer call() {
         return clusterTarget.applyOverrides()
-                            .flatMap(_ -> ClusterHttpClient.fetch(CLUSTER_CONFIG_GET))
+                            .flatMap(_ -> ClusterHttpClient.fetch(CLUSTER_CONFIG_TEXT_GET))
+                            .mapError(ClusterExportCommand::namingTheMissingRole)
                             .fold(ClusterExportCommand::onFailure, this::dispatchByFormat);
     }
 
@@ -63,7 +64,10 @@ class ClusterExportCommand implements Callable<Integer> {
     /// Visible for testing — renders the embedded TOML body (with optional
     /// status header) without touching network state.
     static int renderTomlBody(String response, boolean withStatus) {
-        return MAPPER.readTree(response).fold(ClusterExportCommand::onFailure, root -> onSuccess(root, withStatus));
+        return CliJson.mapper()
+                      .readTree(response)
+                      .fold(ClusterExportCommand::onFailure,
+                            root -> onSuccess(root, withStatus));
     }
 
     private static int onSuccess(JsonNode root, boolean withStatus) {
@@ -93,7 +97,7 @@ class ClusterExportCommand implements Callable<Integer> {
     @Contract
     private static void enrichWithLiveStatus() {
         ClusterHttpClient.fetch(CLUSTER_STATUS)
-                         .flatMap(MAPPER::readTree)
+                         .flatMap(CliJson.mapper()::readTree)
                          .onSuccess(ClusterExportCommand::printLiveStatusComments);
     }
 
@@ -106,6 +110,25 @@ class ClusterExportCommand implements Callable<Integer> {
         System.out.printf("# Actual core nodes: %s/%s%n", actualCount, desiredCount);
         System.out.printf("# Leader: %s%n", leader);
         System.out.printf("# Certificate expires: %s%n", certExpires);
+    }
+
+    /// Visible for testing — a refused key (401 or 403) is reported as the role the command needs.
+    static Cause namingTheMissingRole(Cause cause) {
+        return cause instanceof ClusterHttpClient.HttpError.ApiError error && (error.statusCode() == 401 || error.statusCode() == 403)
+               ? ExportError.AdminKeyNeeded.adminKeyNeeded(cause)
+               : cause;
+    }
+
+    sealed interface ExportError extends Cause {
+        @SuppressWarnings("JBCT-CAUSE-04")
+        record AdminKeyNeeded(Cause origin, String message) implements ExportError, Cause.Wrapped {
+            static final Fn1<AdminKeyNeeded, Cause> FACTORY = Causes.forOneValue("the configuration text needs an ADMIN key",
+                                                                                 AdminKeyNeeded::new);
+
+            static AdminKeyNeeded adminKeyNeeded(Cause origin) {
+                return FACTORY.apply(origin);
+            }
+        }
     }
 
     private static int onFailure(Cause cause) {

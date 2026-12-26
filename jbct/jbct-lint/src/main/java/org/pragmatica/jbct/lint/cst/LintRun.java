@@ -5,17 +5,20 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import org.pragmatica.jbct.config.JbctMode;
 import org.pragmatica.jbct.format.FormatterConfig;
 import org.pragmatica.jbct.format.flow.FlowFormatter;
 import org.pragmatica.jbct.lint.Diagnostic;
 import org.pragmatica.jbct.lint.DiagnosticSeverity;
 import org.pragmatica.jbct.lint.LintContext;
+import org.pragmatica.jbct.lint.cst.rules.ResourceQualifiers;
 import org.pragmatica.jbct.lint.layer.LayerCoverage;
 import org.pragmatica.jbct.lint.cst.RootResolver.ResolvedRoot;
 import org.pragmatica.jbct.lint.cst.RootResolver.RootPlan;
@@ -33,6 +36,7 @@ import org.pragmatica.jbct.lint.cst.RunOutcome.RootResult;
 import org.pragmatica.jbct.lint.cst.RunOutcome.RunResult;
 import org.pragmatica.jbct.lint.cst.RunOutcome.SkippedByMode;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Tally;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Threads;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Totals;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Unchanged;
 import org.pragmatica.jbct.lint.cst.RunOutcome.Level;
@@ -62,8 +66,13 @@ import static org.pragmatica.lang.Result.success;
 /// **Finish discipline:** [#perform] is single-shot. A second call fails with [LintRunError.General#RUN_FINISHED]:
 /// the result was already handed out.
 ///
-/// **Thread Safety:** a run is performed once, from one thread; the linters it uses are thread-safe.
+/// **Thread Safety:** a run is performed once, from one thread. It acts on its files on the threads the invocation gives
+/// ([RunOutcome.Threads]), each file on one of them, and joins the results in list order ([FileWorkers]). The files share
+/// the parser, the linters and the formatters, which hold no state of a file, and the lock-guarded line index cache of
+/// [Cursor].
 public final class LintRun {
+    private static final String ANNOTATION_DECLARATION = "@interface";
+
     static final String FORMAT_ONLY_NOTE = "format only, no rule run";
     static final String DISABLED_NOTE = "skipped, no format, no rule run";
     static final String INFRASTRUCTURE_NOTE = "structure checks off";
@@ -126,8 +135,15 @@ public final class LintRun {
                                    List<RunRule> extraRules,
                                    List<StructureRules.Entry> structure,
                                    Function<FormatterConfig, BiFunction<Cursor, SourceFile, Result<SourceFile>>> formatters) {
+        var units = annotationUnits(plan.roots());
+        var qualifiers = declared(units, ResourceQualifiers::declaredIn);
+        var annotations = declared(units, ResourceQualifiers::annotationsDeclaredIn);
+
         return new LintRun(ordered(plan.roots()
                                        .stream()
+                                       .map(root -> root.withContext(root.context()
+                                                                         .withResourceQualifiers(qualifiers)
+                                                                         .withDeclaredAnnotations(annotations)))
                                        .map(root -> Group.group(root,
                                                                 Detail.detail(root, plan),
                                                                 extraRules))),
@@ -135,6 +151,35 @@ public final class LintRun {
                            formatters,
                            plan.uncollectedTestFiles(),
                            structure);
+    }
+
+    /// The business main sources of the run that may declare an annotation: they name one or the qualifier marker. A file
+    /// that cannot be read or parsed declares none here (design-out): the run reads it again for its own actions and
+    /// reports the failure there. The pre-pass parses with its own parser, outside the run's seam.
+    private static List<Cursor> annotationUnits(List<ResolvedRoot> roots) {
+        var parser = new Java25Parser();
+
+        return roots.stream()
+                    .filter(root -> !root.testRoot() && root.mode() == JbctMode.BUSINESS)
+                    .flatMap(root -> TreeRoot.mainFiles(root).stream())
+                    .flatMap(file -> SourceFile.sourceFile(file).stream())
+                    .filter(LintRun::mayDeclareAnnotations)
+                    .flatMap(file -> parser.parse(file.content())
+                                           .stream())
+                    .toList();
+    }
+
+    private static boolean mayDeclareAnnotations(SourceFile file) {
+        return file.content()
+                   .contains(ANNOTATION_DECLARATION) || file.content()
+                                                            .contains(ResourceQualifiers.MARKER);
+    }
+
+    /// The names those sources declare, as `declaration` reads them (C-2527-SLICE).
+    private static Set<String> declared(List<Cursor> units, Function<Cursor, Stream<String>> declaration) {
+        return units.stream()
+                    .flatMap(declaration)
+                    .collect(Collectors.toUnmodifiableSet());
     }
 
     /// A run over a plan with the given parser and formatter: the seam through which a test makes the formatter refuse a file.
@@ -156,7 +201,7 @@ public final class LintRun {
 
     private RunResult performed(Invocation invocation) {
         var activities = invocation.activities();
-        var files = fileResults(activities);
+        var files = fileResults(activities, invocation.threads());
         var runs = groups.stream().map(group -> group.rootRun(activities, files)).toList();
         var roots = runs.stream().map(RootRun::root).toList();
         var score = RunScore.scoreOf(invocation, files);
@@ -238,8 +283,9 @@ public final class LintRun {
     }
 
     /// One [FileResult] per distinct path of the plan: a path two roots both hold is acted on once, in the first root
-    /// (in path order) that holds it.
-    private List<FileResult> fileResults(Activities activities) {
+    /// (in path order) that holds it. A run that writes files stays on one thread: when it dies on a file, no later file
+    /// has been written.
+    private List<FileResult> fileResults(Activities activities, Threads threads) {
         var actions = groups.stream()
                             .map(group -> FileAction.fileAction(group.detail().root(),
                                                                 activities,
@@ -255,12 +301,14 @@ public final class LintRun {
                                                       Map.Entry::getValue,
                                                       (first, _) -> first,
                                                       LinkedHashMap::new));
+        var pending = List.copyOf(owners.entrySet());
+        var progress = RunProgress.runProgress(pending.size());
 
-        return owners.entrySet()
-                     .stream()
-                     .map(owner -> owner.getValue()
-                                        .perform(owner.getKey()))
-                     .toList();
+        return FileWorkers.inOrder(pending,
+                                   activities.format() == FormatAction.WRITE
+                                   ? 1
+                                   : threads.count(),
+                                   owner -> progress.finished(owner.getValue().perform(owner.getKey())));
     }
 
     /// The release's `score` printed no finding: the diagnostics feed the score, not the output. The run knows the command, so
@@ -296,14 +344,17 @@ public final class LintRun {
         var wouldChange = activities.format() == FormatAction.CHECK
                           ? files.stream().filter(file -> file.format() instanceof WouldChange).count()
                           : 0;
+        var crashes = RunLines.crashLines(files);
 
         return files.isEmpty()
                ? Verdict.nothingCollected()
-               : incomplete > 0 || !refusals.isEmpty()
-                 ? Verdict.incomplete(incompleteFailure(invocation, files, roots, score, refusals, incomplete))
-                 : !failing && wouldChange == 0
-                   ? Verdict.clean()
-                   : Verdict.findings(RunLines.failureOf(invocation, files, roots, score));
+               : !crashes.isEmpty()
+                 ? Verdict.crashed(String.join("\n", crashes))
+                 : incomplete > 0 || !refusals.isEmpty()
+                   ? Verdict.incomplete(incompleteFailure(invocation, files, roots, score, refusals, incomplete))
+                   : !failing && wouldChange == 0
+                     ? Verdict.clean()
+                     : Verdict.findings(RunLines.failureOf(invocation, files, roots, score));
     }
 
     private static String incompleteFailure(Invocation invocation,

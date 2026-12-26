@@ -4,11 +4,13 @@
 package org.pragmatica.aether.config.cluster;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
+import org.pragmatica.lang.utils.Causes;
 
 
 public sealed interface ClusterConfigError extends Cause, HttpStatusAware, TypedRefusal {
@@ -131,7 +133,8 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
 
     /// `detail` is the log text, `clientDetail` the client-safe text of the same sentence (#2108): a detail framed around
     /// another cause is built with [#framing], which derives `clientDetail` from that cause's `clientMessage()`, never its
-    /// `message()`. The one-argument form is for fixed text, which has nothing hidden.
+    /// `message()`. The one-argument form is for text that repeats no value of the configuration; a refusal that does repeat one
+    /// is built with [#quoting] or the two-argument form, so `clientDetail` names the key and the expectation, never the value.
     record ParseFailed(String detail, String clientDetail) implements ClusterConfigError {
         public ParseFailed(String detail) {
             this(detail, detail);
@@ -141,7 +144,34 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
         /// `clientMessage()` for the client.
         public static ParseFailed framing(Cause cause, Fn1<String, String> frame) {
             return new ParseFailed(frame.apply(cause.message()),
-                                   frame.apply(cause.clientMessage()));
+                                   frame.apply(clientText(cause)));
+        }
+
+        /// The refusal of the value `raw`: `expectation` names the key and what is accepted there, and only the log text adds the value.
+        public static ParseFailed quoting(String expectation, String raw) {
+            return new ParseFailed(expectation + " (was '" + raw + "')", expectation);
+        }
+
+        /// The refusal of a value that is not a duration. The duration parser's text repeats the value, so the client text states
+        /// the expectation itself.
+        public static ParseFailed duration(String key, Cause cause, String raw) {
+            return new ParseFailed(key + ": " + cause.message() + " (was '" + raw + "')",
+                                   key + " must be a duration, e.g. \"10m\"");
+        }
+
+        /// The refusal of a text the server holds: the log gets the client text too, because the parser's own message quotes the line
+        /// or the value and either may hold a secret. The line number or the key stays.
+        public static ParseFailed withoutQuote(Cause cause) {
+            return new ParseFailed(clientText(cause));
+        }
+
+        /// The client text of `cause` without the prefix this type adds itself, so a refusal framed twice carries it once.
+        private static String clientText(Cause cause) {
+            return switch (cause) {
+                case ParseFailed refused -> refused.clientDetail();
+                case Causes.CompositeCause several -> several.stream().map(ParseFailed::clientText).collect(Collectors.joining("; "));
+                default -> cause.clientMessage();
+            };
         }
 
         @Override
@@ -423,17 +453,18 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
     }
 
     /// #1543 part C: an upgrade rewrites the committed `[cluster] version`, which replacements render into
-    /// their image tag / jar URL — unless a role's runtime profile pins `image` (container) or `jar_url`
-    /// (JVM), in which case the new version would be recorded and silently ignored. Refused, naming the
+    /// their image tag / jar URL — unless a role's runtime profile pins `image` (container), or `jar_url` or
+    /// `jar_sha256` (JVM), in which case the new version would be recorded and silently ignored. Refused, naming the
     /// profiles to edit.
     record UpgradeVersionPinned(String targetVersion, List<String> profiles) implements ClusterConfigError {
         @Override
         public String message() {
             return "Refusing to upgrade to " + targetVersion
                  + ": runtime profile(s) " + profiles
-                 + " pin image/jar_url literally, so replacements would keep booting the pinned artifact and ignore the "
-                 + "version. Use {version} in the pin (image = \"registry/aether-node:{version}\") to let it follow upgrades. "
-                 + "The pin must be declared that way in the config the cluster was bootstrapped with: 'aether cluster apply' "
+                 + " pin image/jar_url literally or set jar_sha256, so replacements would keep booting the pinned artifact "
+                 + "or refuse the new one. To follow upgrades, use {version} in the pin "
+                 + "(image = \"registry/aether-node:{version}\") and leave jar_sha256 unset: it names one build. "
+                 + "The profile must be declared that way in the config the cluster was bootstrapped with: 'aether cluster apply' "
                  + "does not currently change runtime-profile content";
         }
 
@@ -644,12 +675,9 @@ public sealed interface ClusterConfigError extends Cause, HttpStatusAware, Typed
     /// this action kind on the `POST /api/cluster/config` path.
     ///
     /// The message deliberately does NOT tell the operator to destroy and re-bootstrap: unlike
-    /// `ImmutableFieldChange`, these actions are not actually unsupportable — `aether cluster apply
-    /// --resume` routes through `WaveExecutor`, which DOES provision/destroy/roll these
-    /// kinds live. The plain `aether cluster apply <file>` invocation just never reaches that engine;
-    /// it POSTs straight to this endpoint instead. That dispatch gap is a separate, structural finding
-    /// (flagged for its own fix, not asserted here as a working workaround) — this cause only
-    /// guarantees the one thing this layer can promise: the operation did not silently happen. It
+    /// `ImmutableFieldChange`, these actions are not unsupportable in principle. Nothing actuates them in
+    /// this release (#3925 removed the client-side rollout; a server-side rollout is planned, #686), so this
+    /// cause only guarantees the one thing this layer can promise: the operation did not silently happen. It
     /// carries the [DiffAction] itself, not a pre-rendered symbol/description pair, so a caller can
     /// inspect which action kind failed rather than string-match the message.
     record UnsupportedApplyAction(DiffAction action) implements ClusterConfigError {

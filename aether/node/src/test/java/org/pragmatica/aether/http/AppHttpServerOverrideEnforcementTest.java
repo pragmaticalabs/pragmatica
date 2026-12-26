@@ -39,6 +39,7 @@ import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.http.routing.SliceVersionRegistry;
@@ -345,7 +346,7 @@ class AppHttpServerOverrideEnforcementTest {
         var id = BlueprintId.blueprintId(Artifact.artifact("com.example:test-blueprint:1.0.0").unwrap());
         var blueprint = ExpandedBlueprint.expandedBlueprint(id, List.of(), Option.none(), overrides);
         var command = new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(id),
-                                                                 AppBlueprintValue.appBlueprintValue(blueprint, false));
+                                                                 AppBlueprintValue.appBlueprintValue(blueprint, false, 1L));
 
         store.process(store.createBatch(List.of(command)));
 
@@ -506,6 +507,11 @@ class AppHttpServerOverrideEnforcementTest {
         @Override
         public Promise<Unit> stop() {
             return Promise.unitPromise();
+        }
+
+        @Override
+        public <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+            return apply(commands);
         }
 
         @SuppressWarnings("unchecked")

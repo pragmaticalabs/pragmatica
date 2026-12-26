@@ -4,11 +4,16 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
-import org.junit.jupiter.api.Test;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+
+import org.pragmatica.aether.deployment.node.machine.LocalStep;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+
+import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.BILLING;
@@ -41,20 +46,25 @@ class NodeFsmFailedStepRecoveryTest {
         }
     }
 
+    private static void aGoalStepFails(NodeRig rig) {
+        rig.enter();
+        rig.permit(ORDERS).settle();
+        rig.failNextSink();
+        rig.goal(ORDERS, SliceGoal.ACTIVE);
+        rig.awaitThat(() -> warned(rig, FAILED) == 1);
+        rig.settle();
+    }
+
     @Test
     void aStepFails_thenTheRecovery_theNodeRederivesAndItsNextPassRuns() {
         try (var rig = new NodeRig()) {
-            rig.enter();
-            rig.permit(ORDERS).settle();
-            rig.failNextSink();
-            rig.goal(ORDERS, SliceGoal.ACTIVE);
-            rig.awaitThat(() -> warned(rig, FAILED) == 1);
-            rig.settle();
+            aGoalStepFails(rig);
 
             assertThat(rig.stateOf(ORDERS).isPresent()).as("control: the failed step drove nothing").isFalse();
             assertThat(rig.countOf("Rederive")).as("control: no recovery before its period").isZero();
 
-            rig.clock.advance(FsmRuntime.RECOVERY_DELAY_MS);
+            // The recovery alone (#4373): the failed step also armed a write probe, which drives the slice by itself and races the recovery.
+            rig.clock.fire(FsmRuntime.RECOVERY_DELAY_MS);
             rig.settle();
             rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
 
@@ -67,6 +77,42 @@ class NodeFsmFailedStepRecoveryTest {
             rig.settle();
 
             assertThat(resolved(rig, RECOVERED)).as("the event is closed by the next successful step").isEqualTo(1);
+        }
+    }
+
+    /// #4373: the recovery lands behind the write probe's chain. The consumer is held after the probe's echo is stepped, with the `LOAD` result already
+    /// queued, so the recovery re-derives a `LOADED` row. The slice store reports that load, as the real one does: the chain is resumed, not condemned.
+    ///
+    /// Why the product cannot re-derive a `LOADED` or `ACTIVATING` row while its load is still invisible:
+    ///
+    /// - a load that has not answered leaves the row at `LOADING`: a chain step runs only after the committed echo of the write before it
+    ///   (`Writes.afterConfirm`), and `Plans.forActive` does not ask the store for `LOADING`;
+    /// - `SliceStore.loadSlice` answers only once its entry is resolved, which is what `loaded()` lists;
+    /// - `NodeFsmInterpreter.snapshotCut` reads `loaded` before the committed rows, but this FSM's thread writes `LOADED` only after the answer
+    ///   and runs `Rederive` itself, so a `LOADED` row in the cut was written after a load the earlier read already saw.
+    @Test
+    void recovery_landingBehindTheProbesChain_resumesTheLoadedSlice() {
+        try (var rig = new NodeRig()) {
+            aGoalStepFails(rig);
+            rig.loaded = Set.of(ORDERS);
+            var probeHeld = new CountDownLatch(1);
+            var echoHeld = new CountDownLatch(1);
+            var echoes = rig.countOf("ObservedPut");
+
+            rig.gate = probeHeld;
+            rig.clock.advance(FsmRuntime.RECOVERY_DELAY_MS - 1);
+            rig.awaitThat(() -> rig.countOf("TimerFired") == 1);
+            rig.gate = echoHeld;
+            probeHeld.countDown();
+            rig.awaitThat(() -> rig.countOf("ObservedPut") > echoes);
+            rig.clock.fire(FsmRuntime.RECOVERY_DELAY_MS);
+            rig.gate = null;
+            echoHeld.countDown();
+            rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
+            rig.settle();
+
+            assertThat(rig.countOf("Rederive")).as("control: the recovery ran").isEqualTo(1);
+            assertThat(rig.localOps.count(LocalStep.LOAD)).as("the loaded slice is activated, not loaded again").isEqualTo(1);
         }
     }
 }

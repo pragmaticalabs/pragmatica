@@ -4,6 +4,7 @@
 package org.pragmatica.aether.config;
 
 import org.pragmatica.aether.environment.AutoHealConfig;
+import org.pragmatica.consensus.net.ReadmitGrace;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -12,52 +13,37 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 public record TimeoutsConfig(InvocationTimeouts invocation,
                              ForwardingTimeouts forwarding,
                              DeploymentTimeouts deployment,
-                             RollingUpdateTimeouts rollingUpdate,
                              ClusterTimeouts cluster,
-                             ConsensusTimeouts consensus,
                              ElectionTimeouts election,
                              SwimTimeouts swim,
                              ObservabilityTimeouts observability,
                              DhtTimeouts dht,
-                             WorkerTimeouts worker,
-                             SecurityTimeouts security,
-                             RepositoryTimeouts repository,
                              ScalingTimeouts scaling,
                              StorageMaintenanceTimeouts storageMaintenance) {
     public static TimeoutsConfig timeoutsConfig() {
         return new TimeoutsConfig(InvocationTimeouts.invocationTimeouts(),
                                   ForwardingTimeouts.forwardingTimeouts(),
                                   DeploymentTimeouts.deploymentTimeouts(),
-                                  RollingUpdateTimeouts.rollingUpdateTimeouts(),
                                   ClusterTimeouts.clusterTimeouts(),
-                                  ConsensusTimeouts.consensusTimeouts(),
                                   ElectionTimeouts.electionTimeouts(),
                                   SwimTimeouts.swimTimeouts(),
                                   ObservabilityTimeouts.observabilityTimeouts(),
                                   DhtTimeouts.dhtTimeouts(),
-                                  WorkerTimeouts.workerTimeouts(),
-                                  SecurityTimeouts.securityTimeouts(),
-                                  RepositoryTimeouts.repositoryTimeouts(),
                                   ScalingTimeouts.scalingTimeouts(),
                                   StorageMaintenanceTimeouts.storageMaintenanceTimeouts());
     }
 
     /// #420 — the DHT timeouts replaced, the rest kept; lets a boot test shorten
-    /// `anti_entropy_interval` without restating fourteen sibling records.
+    /// `anti_entropy_interval` without restating nine sibling records.
     public TimeoutsConfig withDht(DhtTimeouts dht) {
         return new TimeoutsConfig(invocation,
                                   forwarding,
                                   deployment,
-                                  rollingUpdate,
                                   cluster,
-                                  consensus,
                                   election,
                                   swim,
                                   observability,
                                   dht,
-                                  worker,
-                                  security,
-                                  repository,
                                   scaling,
                                   storageMaintenance);
     }
@@ -68,16 +54,11 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         return new TimeoutsConfig(invocation,
                                   forwarding,
                                   deployment,
-                                  rollingUpdate,
                                   cluster,
-                                  consensus,
                                   election,
                                   swim,
                                   observability,
                                   dht,
-                                  worker,
-                                  security,
-                                  repository,
                                   scaling,
                                   storageMaintenance);
     }
@@ -85,13 +66,10 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     /// `maxRetries` (`timeouts.invocation.max_retries`, default 3) bounds the NotSent re-routes of one typed
     /// slice-to-slice call (#2807): a call the transport provably refused to write goes to another instance, at most
     /// this many times. A call that may have reached its target (timeout, departed target, callee failure) is never
-    /// re-sent. `retryBaseDelay` has no reader: a re-route goes to another instance at once.
-    public record InvocationTimeouts(TimeSpan timeout,
-                                     TimeSpan invokerTimeout,
-                                     TimeSpan retryBaseDelay,
-                                     int maxRetries) {
+    /// re-sent.
+    public record InvocationTimeouts(TimeSpan timeout, TimeSpan invokerTimeout, int maxRetries) {
         public static InvocationTimeouts invocationTimeouts() {
-            return new InvocationTimeouts(timeSpan(15).seconds(), timeSpan(20).seconds(), timeSpan(100).millis(), 3);
+            return new InvocationTimeouts(timeSpan(15).seconds(), timeSpan(20).seconds(), 3);
         }
     }
 
@@ -150,28 +128,23 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
     }
 
-    public record RollingUpdateTimeouts(TimeSpan kvOperation, TimeSpan terminalRetention, TimeSpan cleanupGracePeriod) {
-        public static RollingUpdateTimeouts rollingUpdateTimeouts() {
-            return new RollingUpdateTimeouts(timeSpan(30).seconds(), timeSpan(1).hours(), timeSpan(5).minutes());
-        }
-    }
-
     /// `coreAbsence` and `communityAbsence` are the two halves of ONE mechanism (#590) and their
     /// ordering is a correctness invariant, not a tuning preference.
     ///
     /// The LEADER broadcasts a `ClusterSyncPing` to the whole cluster every `pingInterval` and every
     /// live node answers with a pong, so that one exchange carries liveness in BOTH directions. A node
-    /// that has seen no term-accepted ping for `coreAbsence` fences itself locally; the core stops
-    /// counting a member it has had no pong from for `communityAbsence` and re-places its community's
-    /// slices. (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
+    /// that has seen no term-accepted ping for `coreAbsence` fences itself locally; the core reads a member
+    /// it has had no pong from for `communityAbsence` as absent. Re-placement does not wait for that window: a
+    /// worker declared Dead has its slots held for [ClusterTimeouts#workerStopBound] and refilled after it
+    /// (#3374). (The signal is the leader's broadcast, NOT `SpokesmanPingLoop`'s governor-targeted ping:
     /// that loop only activates once a spokesman role is assigned, and nothing currently assigns one.)
     ///
-    /// **`coreAbsence` MUST be strictly less than `communityAbsence`** — checked by `ConfigValidator`
-    /// via [ClusterTimeouts#absenceWindowsOrdered]. If the core re-placed a community's work before
-    /// that community stopped serving it, both would be live on the same slices at once. The gap
-    /// between them is the safety margin for that hand-off.
+    /// **[ClusterTimeouts#workerStopBound] MUST be strictly less than `communityAbsence`** — checked by
+    /// `ConfigValidator` via [ClusterTimeouts#absenceWindowsOrdered]. If the core re-placed a community's
+    /// work before that community stopped serving it, both would be live on the same slices at once.
+    /// Comparing `coreAbsence` alone is not enough (#3374): a fenced worker still notices late and drains.
     ///
-    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 20s to re-place. `coreAbsence`
+    /// The defaults are multiples of the 1s `pingInterval`: 10s to fence, 17s to have stopped, 20s to be read as absent. `coreAbsence`
     /// has a second floor to clear — pings originate from the leader, so a leader election is a
     /// legitimate ping gap, and a value below worst-case election time dissolves healthy communities
     /// during a routine election.
@@ -188,6 +161,12 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                   TimeSpan coreAbsence,
                                   TimeSpan communityAbsence,
                                   TimeSpan offlineBufferCap) {
+        /// How long a node that fenced itself on core absence waits for its requests in flight before it exits (#3374). Shorter than
+        /// the default drain grace because the core may already be re-placing its slices; a request that runs longer is killed.
+        /// A guess, not a measured value: `FullCutWorkerStopTest` logs the drain of an idle worker only, so it does not settle it; drain
+        /// times under load would. [#workerStopBound] is the latest stop it leads to.
+        public static final TimeSpan CORE_ABSENCE_DRAIN_GRACE = timeSpan(5).seconds();
+
         public static ClusterTimeouts clusterTimeouts() {
             return new ClusterTimeouts(timeSpan(5).seconds(),
                                        timeSpan(5).seconds(),
@@ -198,19 +177,35 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
                                        timeSpan(30).seconds());
         }
 
+        /// How long after a worker lost the core its fence fires at the latest (#3374): `coreAbsence`, the ping that was under way when the
+        /// core went silent, and one tick of the detector that notices (it checks once per `pingInterval`).
+        public TimeSpan latestFence() {
+            return coreAbsence.plus(pingInterval)
+                              .plus(pingInterval);
+        }
+
+        /// How long after a worker lost the core it may still run (#3374): [#latestFence] and the grace its drain gets. The one
+        /// definition: the leader holds the slots of a worker declared Dead for this long, 17 s at the defaults. It bounds a process that
+        /// runs; one paused for longer (a stopped VM) is outside it.
+        public TimeSpan workerStopBound() {
+            return latestFence().plus(CORE_ABSENCE_DRAIN_GRACE);
+        }
+
         /// The #590 ordering invariant as a predicate, so the one comparison that matters lives beside
-        /// the two fields it relates. Reported as a validation error by `ConfigValidator` rather than
+        /// the fields it relates. Reported as a validation error by `ConfigValidator` rather than
         /// enforced by a throwing factory: an operator-supplied value that is merely wrong belongs in
         /// the collected-errors report with every other config problem, not as an exception that hides
         /// the rest.
         public boolean absenceWindowsOrdered() {
-            return coreAbsence.nanos() < communityAbsence.nanos();
+            return workerStopBound().nanos() < communityAbsence.nanos();
         }
-    }
 
-    public record ConsensusTimeouts(TimeSpan syncRetryInterval, TimeSpan cleanupInterval, TimeSpan proposalTimeout) {
-        public static ConsensusTimeouts consensusTimeouts() {
-            return new ConsensusTimeouts(timeSpan(5).seconds(), timeSpan(60).seconds(), timeSpan(8).seconds());
+        /// Whether a worker the cores removed has fenced itself before a core accepts its connection again ([ReadmitGrace#FLOOR], #3374).
+        /// If not, it hears a core in time, its fence never fires, and it can keep running beside its replacement long after the stop
+        /// bound; only the quorum-loss fence may still stop it. Strictly less: equal deadlines race. Reported by `ConfigValidator`,
+        /// like [#absenceWindowsOrdered].
+        public boolean fencedBeforeReadmission() {
+            return latestFence().nanos() < ReadmitGrace.FLOOR.nanos();
         }
     }
 
@@ -228,17 +223,9 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
 
     public record ObservabilityTimeouts(TimeSpan metricsSlidingWindow,
                                         TimeSpan eventLoopProbe,
-                                        TimeSpan samplerRecalculation,
-                                        TimeSpan invocationCleanup,
-                                        int traceStoreCapacity,
-                                        int alertHistorySize) {
+                                        TimeSpan invocationCleanup) {
         public static ObservabilityTimeouts observabilityTimeouts() {
-            return new ObservabilityTimeouts(timeSpan(2).hours(),
-                                             timeSpan(100).millis(),
-                                             timeSpan(5).seconds(),
-                                             timeSpan(60).seconds(),
-                                             50_000,
-                                             100);
+            return new ObservabilityTimeouts(timeSpan(2).hours(), timeSpan(100).millis(), timeSpan(60).seconds());
         }
     }
 
@@ -252,40 +239,14 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
         }
     }
 
-    public record WorkerTimeouts(TimeSpan heartbeatInterval, TimeSpan heartbeatTimeout, TimeSpan metricsAggregation) {
-        public static WorkerTimeouts workerTimeouts() {
-            return new WorkerTimeouts(timeSpan(500).millis(), timeSpan(2).seconds(), timeSpan(5).seconds());
-        }
-    }
-
-    public record SecurityTimeouts(TimeSpan websocketAuth, TimeSpan dnsQuery, TimeSpan certRenewalRetry) {
-        public static SecurityTimeouts securityTimeouts() {
-            return new SecurityTimeouts(timeSpan(5).seconds(), timeSpan(10).seconds(), timeSpan(1).hours());
-        }
-    }
-
-    public record RepositoryTimeouts(TimeSpan httpTimeout, TimeSpan locateTimeout) {
-        public static RepositoryTimeouts repositoryTimeouts() {
-            return new RepositoryTimeouts(timeSpan(30).seconds(), timeSpan(10).seconds());
-        }
-    }
-
     /// #675: the three `auto_heal_*` keys are the operator surface of the three auto-heal timings the
     /// runtime reads (`AutoHealConfig`); `Main.resolveAutoHeal` carries them across. Their defaults ARE
     /// `AutoHealConfig`'s, so an absent key and `AutoHealConfig.DEFAULT` cannot disagree.
-    public record ScalingTimeouts(TimeSpan evaluationInterval,
-                                  TimeSpan warmupPeriod,
-                                  TimeSpan sliceCooldown,
-                                  TimeSpan communityCooldown,
-                                  TimeSpan autoHealStartupCooldown,
+    public record ScalingTimeouts(TimeSpan autoHealStartupCooldown,
                                   TimeSpan autoHealProvisioningTimeout,
                                   TimeSpan autoHealSwimHintsTtl) {
         public static ScalingTimeouts scalingTimeouts() {
-            return new ScalingTimeouts(timeSpan(1).seconds(),
-                                       timeSpan(30).seconds(),
-                                       timeSpan(10).seconds(),
-                                       timeSpan(60).seconds(),
-                                       AutoHealConfig.DEFAULT_STARTUP_COOLDOWN,
+            return new ScalingTimeouts(AutoHealConfig.DEFAULT_STARTUP_COOLDOWN,
                                        AutoHealConfig.DEFAULT_PROVISIONING_TIMEOUT,
                                        AutoHealConfig.DEFAULT_SWIM_HINTS_TTL);
         }

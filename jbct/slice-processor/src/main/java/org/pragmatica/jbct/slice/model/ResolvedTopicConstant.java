@@ -86,7 +86,7 @@ public record ResolvedTopicConstant(String configIdentifier,
         var bindings = new LinkedHashMap<String, ResolvedTopicConstant>();
         var errors = new ArrayList<String>();
 
-        for (var dependency : model.dependencies()) {
+        for (var dependency : model.factoryResources()) {
             resolvePublisherDependency(model, dependency, roots, env, bindings, errors);
         }
 

@@ -51,9 +51,10 @@ public sealed interface Routes {
     /// under another attemptId (`NEW_ATTEMPT`: `BlueprintService` stamps a fresh attemptId on every put), or a put under the attemptId the mirror
     /// already holds (`RESTORED`): the only other writer is the rollback restore of #972, which re-puts a committed attempt, with the rolled-back
     /// attemptId for the same id or the restored id's own committed value for a different one, so a restore of identical content is a put of an
-    /// unchanged value and no comparison of content could tell it from nothing. A restore is the only put under which a row `Failed` at the
-    /// blueprint's current attempt is opened again: the rollback ended the failure that row recorded. `NONE` is a reconcile with no put behind it
-    /// (the sweep, a removal), which opens nothing.
+    /// unchanged value and no comparison of content could tell it from nothing. `RESTORED` also requires that a put notification had delivered that
+    /// attempt, or that the mirror held it before a refusal reindex (#3864); `NEW_ATTEMPT` includes the first put of an attempt learned only from
+    /// a refusal. A restore is the only put under which a row `Failed` at the blueprint's current attempt is opened again: the rollback ended the
+    /// failure that row recorded. `NONE` is a reconcile with no put behind it (the sweep, a removal), which opens nothing.
     enum Put {
         NONE,
         NEW_ATTEMPT,
@@ -63,12 +64,16 @@ public sealed interface Routes {
         }
     }
 
-    /// Classify a put from the values alone: `previous` is the mirror's value before [Indexer#indexBlueprint] replaces it.
-    static Put classify(Option<AppBlueprintValue> previous, AppBlueprintValue value) {
-        return previous.filter(before -> before.attemptId()
-                                               .equals(value.attemptId()))
-                       .fold(() -> Put.NEW_ATTEMPT,
-                             _ -> Put.RESTORED);
+    /// Classify a put against the mirror before [Indexer#indexBlueprint] replaces its value. An attempt the mirror learned from a refusal reindex
+    /// was not there before it, so its first put notification is a `NEW_ATTEMPT` although the mirror already holds it (#3864).
+    static Put classify(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        var mirrored = m.blueprints.get(id).filter(before -> before.attemptId()
+                                                                   .equals(value.attemptId()));
+        var unnotified = m.unnotifiedAttempts.get(id).filter(value.attemptId()::equals);
+
+        return mirrored.isPresent() && unnotified.isEmpty()
+               ? Put.RESTORED
+               : Put.NEW_ATTEMPT;
     }
 
     /// Where a committed row stands against the blueprint that claims its key. `STALE` is a row of another owner or of an earlier attempt, whatever its

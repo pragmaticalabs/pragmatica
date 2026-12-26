@@ -4,27 +4,44 @@
 package org.pragmatica.jbct.slice.generator;
 
 import javax.annotation.processing.ProcessingEnvironment;
+import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
+import javax.lang.model.element.Name;
+import javax.lang.model.element.RecordComponentElement;
 import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.ExecutableType;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.type.WildcardType;
+import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.Diagnostic;
 import java.io.PrintWriter;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
+import org.pragmatica.jbct.platform.PlatformTypes;
 import org.pragmatica.jbct.slice.generator.source.Code;
 import org.pragmatica.jbct.slice.generator.source.SourceWriter;
 import org.pragmatica.jbct.slice.generator.source.TypeRef;
+import org.pragmatica.jbct.slice.model.DependencyModel;
 import org.pragmatica.jbct.slice.model.MethodModel;
 import org.pragmatica.jbct.slice.model.SliceModel;
+import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter;
 import org.pragmatica.serialization.binary.codegen.BinaryBodyEmitter.FieldKind;
 
@@ -40,6 +57,38 @@ final class CodecOverrideGenerator {
     private final ProcessingEnvironment processingEnv;
     private final Elements elements;
     private final Types types;
+
+    /// Past this many steps from a signature a type is taken to expand without end (`Node<List<T>>`).
+    /// The refusal of such a type shows only the first [#MAX_REPORTED_STEPS] of them.
+    private static final int MAX_CLOSURE_DEPTH = 64;
+    private static final int MAX_REPORTED_STEPS = 5;
+    private static final String STEP_SEPARATOR = " -> ";
+    private static final String PATCH = "org.pragmatica.lang.Patch";
+    private static final String OBJECT = "java.lang.Object";
+    private static final String OWN_PACKAGES = "org.pragmatica.";
+
+    // The node's codec for an `InetSocketAddress` carries the host string and the port and reads an unresolved address,
+    // which is not equal to a resolved one (#4459). `SocketAddress` is here because that is its only implementation with
+    // a codec.
+    private static final Set<String> ARRIVES_UNRESOLVED = Set.of("java.net.InetSocketAddress", "java.net.SocketAddress");
+
+    // These JDK types are left without a codec on purpose (#4459), so the warning names what to declare instead.
+    private static final Map<String, String> REPLACEMENTS = Map.of("java.util.Date",
+                                                                   "java.time.Instant",
+                                                                   "java.sql.Timestamp",
+                                                                   "java.time.Instant",
+                                                                   "java.util.Optional",
+                                                                   "org.pragmatica.lang.Option",
+                                                                   "java.util.OptionalInt",
+                                                                   "org.pragmatica.lang.Option<Integer>",
+                                                                   "java.util.OptionalLong",
+                                                                   "org.pragmatica.lang.Option<Long>",
+                                                                   "java.util.OptionalDouble",
+                                                                   "org.pragmatica.lang.Option<Double>",
+                                                                   "java.net.URL",
+                                                                   "java.net.URI",
+                                                                   "java.net.InetAddress",
+                                                                   "String");
 
     CodecOverrideGenerator(GeneratorContext context) {
         this.processingEnv = context.processingEnv();
@@ -302,8 +351,486 @@ final class CodecOverrideGenerator {
         collectDependencyProxyCodecEntries(model, proxyMethodsCache, seen, entries, requiredTypes);
         // Last: a type already reachable from a method signature keeps the entry that walk produced.
         collectResourceTypeArgumentCodecEntries(model, seen, entries, requiredTypes);
+        // #4004: after every named type, so that the entries above keep their order in the generated file.
+        collectClosure(model, proxyMethodsCache, Walk.walk(model, seen, entries, requiredTypes));
 
         return new CodecPlan(entries, requiredTypes);
+    }
+
+    /// State of one closure walk: the slice, the plan being filled (shared with the collectors of the named types),
+    /// the parameterizations already followed, which is what ends the walk on a self-referencing type, the types
+    /// already warned about and whether an endlessly expanding type has already been refused.
+    private record Walk(SliceModel model,
+                        Set<TypeRef> seen,
+                        List<CodecTypeEntry> entries,
+                        List<TypeRef> requiredTypes,
+                        Set<String> visited,
+                        Set<String> warned,
+                        AtomicBoolean endless) {
+        static Walk walk(SliceModel model,
+                         Set<TypeRef> seen,
+                         List<CodecTypeEntry> entries,
+                         List<TypeRef> requiredTypes) {
+            return new Walk(model, seen, entries, requiredTypes, new HashSet<>(), new HashSet<>(), new AtomicBoolean());
+        }
+    }
+
+    /// Where the walk stands: the type reached, the way it was reached, the record components leading to it
+    /// (`Request.items.price`, empty before the first component) and how many steps from a signature.
+    private record Reach(TypeMirror type, String path, String trail, int depth) {
+        static Reach root(TypeMirror type, String path) {
+            return new Reach(type, path, "", 0);
+        }
+
+        Reach step(TypeMirror next, String label) {
+            return new Reach(next, path + STEP_SEPARATOR + label, trail, depth + 1);
+        }
+
+        Reach member(TypeMirror next, TypeElement owner, Name component) {
+            var from = trail.isEmpty()
+                       ? owner.getSimpleName().toString()
+                       : trail;
+
+            return new Reach(next,
+                             path + STEP_SEPARATOR + owner.getQualifiedName() + "." + component,
+                             from + "." + component,
+                             depth + 1);
+        }
+
+        Reach narrowed(TypeMirror bound) {
+            return new Reach(bound, path, trail, depth);
+        }
+
+        String location() {
+            return trail.isEmpty()
+                   ? path
+                   : trail;
+        }
+
+        String shortPath() {
+            return Arrays.stream(path.split(STEP_SEPARATOR))
+                         .limit(MAX_REPORTED_STEPS)
+                         .collect(Collectors.joining(STEP_SEPARATOR));
+        }
+    }
+
+    /// #4004: the closure of the slice's wire surface. From every type a signature names (method parameters and
+    /// responses, stream events, resource type arguments, proxy payloads), follow record components, sealed variants,
+    /// type arguments and array elements. A record or enum gets an entry; a type the runtime registers is only looked
+    /// through; a type that gets no codec is a warning naming the path to it. A build error is left for a type that
+    /// expands without end.
+    private void collectClosure(SliceModel model, Map<String, List<ProxyMethodInfo>> proxyMethodsCache, Walk walk) {
+        model.methods().forEach(method -> followMethod(method, walk));
+        model.streamSubscriptionMethods().forEach(method -> followStreamEvent(method, walk));
+        for (var resource : model.factoryResources()) {
+            if (!resource.isConfigurationSection()) {
+                followResourceArguments(resource, walk);
+            }
+        }
+
+        for (var dep : model.dependencies()) {
+            if (!dep.isResource() && proxyMethodsCache.containsKey(dep.interfaceQualifiedName())) {
+                followProxiedMethods(dep,
+                                     proxyMethodsCache.get(dep.interfaceQualifiedName()),
+                                     walk);
+            }
+        }
+    }
+
+    private void followMethod(MethodModel method, Walk walk) {
+        method.payloadParameters()
+              .stream()
+              .filter(method.wireParameters()::contains)
+              .forEach(param -> follow(Reach.root(param.type(),
+                                                  "method '" + method.name() + "' parameter '" + param.name() + "'"),
+                                       walk));
+        follow(Reach.root(method.responseType(), "method '" + method.name() + "' return"),
+               walk);
+    }
+
+    /// A batch subscription takes `List<T>`; the event the signature names is `T`.
+    private void followStreamEvent(MethodModel method, Walk walk) {
+        var path = "stream subscription '" + method.name() + "'";
+
+        for (var param : method.payloadParameters()) {
+            var type = param.type();
+            var event = type instanceof DeclaredType dt && isList(dt)
+                        ? dt.getTypeArguments().getFirst()
+                        : type;
+
+            follow(Reach.root(event, path), walk);
+        }
+    }
+
+    private static boolean isList(DeclaredType type) {
+        return type.asElement()
+                   .toString()
+                   .equals("java.util.List") && !type.getTypeArguments()
+                                                     .isEmpty();
+    }
+
+    private void followResourceArguments(DependencyModel dep, Walk walk) {
+        if (dep.interfaceType() instanceof DeclaredType dt) {
+            dt.getTypeArguments()
+              .forEach(argument -> follow(Reach.root(argument,
+                                                     "resource '" + dep.parameterName() + "' type argument"),
+                                          walk));
+        }
+    }
+
+    private void followProxiedMethods(DependencyModel dep, List<ProxyMethodInfo> proxied, Walk walk) {
+        if (! (dep.interfaceType() instanceof DeclaredType dt) || !(dt.asElement() instanceof TypeElement te)) {
+            return;
+        }
+
+        var names = proxied.stream().map(ProxyMethodInfo::name).collect(Collectors.toSet());
+
+        ElementFilter.methodsIn(te.getEnclosedElements())
+                     .stream()
+                     .filter(method -> names.contains(method.getSimpleName().toString()))
+                     .forEach(method -> followProxiedMethod(dep,
+                                                            (ExecutableType) types.asMemberOf(dt, method),
+                                                            method,
+                                                            walk));
+    }
+
+    private void followProxiedMethod(DependencyModel dep,
+                                     ExecutableType signature,
+                                     ExecutableElement method,
+                                     Walk walk) {
+        var path = "dependency '" + dep.parameterName() + "' method '" + method.getSimpleName() + "'";
+
+        signature.getParameterTypes()
+                 .stream()
+                 .filter(type -> !isSecurityType(type))
+                 .forEach(type -> follow(Reach.root(type, path + " parameter"),
+                                         walk));
+        if (signature.getReturnType() instanceof DeclaredType promise && !promise.getTypeArguments().isEmpty()) {
+            follow(Reach.root(promise.getTypeArguments().getFirst(),
+                              path + " return"),
+                   walk);
+        }
+    }
+
+    private boolean isSecurityType(TypeMirror type) {
+        var name = types.erasure(type).toString();
+
+        return name.equals(MethodModel.SECURITY_CONTEXT_TYPE) || name.equals(MethodModel.PRINCIPAL_TYPE);
+    }
+
+    /// A type variable has no class to register; what it stands for was followed as a type argument where the generic
+    /// type was used (a record with a bare `T` component gets no codec, see [#followRecord]).
+    private void follow(Reach reach, Walk walk) {
+        if (walk.endless().get()) {
+            return;
+        }
+
+        if (reach.depth() > MAX_CLOSURE_DEPTH) {
+            refuseEndless(reach, walk);
+
+            return;
+        }
+
+        switch (reach.type()) {
+            case ArrayType array -> followArray(reach, array, walk);
+            case DeclaredType declared -> followDeclared(reach, declared, walk);
+            case WildcardType wildcard -> followBounds(reach, wildcard, walk);
+            default -> {}
+        }
+    }
+
+    private void followBounds(Reach reach, WildcardType wildcard, Walk walk) {
+        Option.option(wildcard.getExtendsBound()).onPresent(bound -> follow(reach.narrowed(bound), walk));
+        Option.option(wildcard.getSuperBound()).onPresent(bound -> follow(reach.narrowed(bound), walk));
+    }
+
+    private void followDeclared(Reach reach, DeclaredType type, Walk walk) {
+        if (! (type.asElement() instanceof TypeElement te) || !walk.visited().add(type.toString())) {
+            return;
+        }
+
+        var name = qualifiedTypeOf(type);
+
+        if (isProvidedByRuntime(name)) {
+            followArguments(reach, type, walk);
+        } else if (te.getKind() == ElementKind.RECORD) {
+            followRecord(reach, type, te, name, walk);
+        } else if (te.getKind() == ElementKind.ENUM) {
+            register(reach, te, name, walk);
+        } else {
+            followArguments(reach, type, walk);
+            followContents(reach, te, walk);
+            followOtherType(reach, te, name, walk);
+        }
+    }
+
+    /// A subtype of a registered type (`class Items extends ArrayList<Leaf>`) is written by that type's codec, so what
+    /// it holds is named by its supertypes' arguments, not by its own.
+    private void followContents(Reach reach, TypeElement te, Walk walk) {
+        if (registeredSupertype(te.asType()).isPresent()) {
+            followSupertypeArguments(reach, reach.type(), walk);
+        }
+    }
+
+    private void followSupertypeArguments(Reach reach, TypeMirror type, Walk walk) {
+        types.directSupertypes(type).forEach(supertype -> followSupertype(reach, supertype, walk));
+    }
+
+    private void followSupertype(Reach reach, TypeMirror supertype, Walk walk) {
+        if (supertype instanceof DeclaredType declared) {
+            followArguments(reach, declared, walk);
+            followSupertypeArguments(reach, declared, walk);
+        }
+    }
+
+    /// Generic records are supported when a type variable appears only as a type argument (`List<T>`, `Option<T>`): the
+    /// component types are then read as used. A record with a component that is `T` or `T[]` itself has no codec, and
+    /// neither has one with a component whose class the generated read code cannot name; the components of the latter
+    /// are still followed, so that the hidden type is warned about.
+    private void followRecord(Reach reach, DeclaredType type, TypeElement te, TypeRef name, Walk walk) {
+        if (hasBareTypeVariableComponent(te)) {
+            warnNoCodec(reach, name, walk);
+
+            return;
+        }
+
+        if (canNameComponents(te,
+                              walk.model().packageName())) {
+            if (!register(reach, te, name, walk)) {
+                return;
+            }
+        } else {
+            warnNoCodec(reach, name, walk);
+        }
+
+        te.getRecordComponents().forEach(component -> followComponent(reach, type, te, component, walk));
+    }
+
+    private boolean canNameComponents(TypeElement te, String packageName) {
+        return te.getRecordComponents()
+                 .stream()
+                 .allMatch(component -> canName(component.asType(),
+                                                packageName));
+    }
+
+    private boolean canName(TypeMirror type, String packageName) {
+        return switch (type) {
+            case ArrayType array -> canName(array.getComponentType(), packageName);
+            case DeclaredType declared when declared.asElement() instanceof TypeElement te -> isVisibleFrom(te,
+                                                                                                            packageName);
+            default -> true;
+        };
+    }
+
+    private static boolean hasBareTypeVariableComponent(TypeElement te) {
+        return te.getRecordComponents()
+                 .stream()
+                 .anyMatch(component -> isTypeVariableOrArrayOfOne(component.asType()));
+    }
+
+    private static boolean isTypeVariableOrArrayOfOne(TypeMirror type) {
+        return type instanceof ArrayType array
+               ? isTypeVariableOrArrayOfOne(array.getComponentType())
+               : type.getKind() == TypeKind.TYPEVAR;
+    }
+
+    private void followArguments(Reach reach, DeclaredType type, Walk walk) {
+        var container = type.asElement().getSimpleName().toString();
+
+        type.getTypeArguments().forEach(argument -> follow(reach.step(argument, container + " element"), walk));
+    }
+
+    /// Neither record nor enum: a sealed type is its variants; a subtype of a registered type is written by that type's
+    /// codec; any other open interface or abstract class has no codec of its own, which only the runtime's and the
+    /// platform's polymorphic types may rely on; any other concrete class has none.
+    ///
+    /// A type the closure reaches is never put on the required-codec list: that list holds only what a signature names,
+    /// filled by the collectors of the named types. A component without a codec is warned about, so that a slice which
+    /// only takes it over HTTP or calls locally still loads.
+    private void followOtherType(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        var fqn = te.getQualifiedName().toString();
+        // Known gap: `Patch<T>` has no codec anywhere and its `Value(T)` cannot be generated here. It is not warned
+        // about.
+        if (PATCH.equals(fqn)) {
+            return;
+        }
+
+        if (!te.getPermittedSubclasses().isEmpty() && !PlatformTypes.isPlatformClass(fqn)) {
+            te.getPermittedSubclasses()
+              .forEach(variant -> follow(reach.step(variant,
+                                                    "variant of " + te.getSimpleName()),
+                                         walk));
+        } else {
+            registeredSupertype(te.asType()).onPresent(supertype -> warnReadAsSupertype(reach, supertype, walk))
+                               .onEmpty(() -> followUnregistered(reach, te, name, walk));
+        }
+    }
+
+    private void followUnregistered(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        if (!isLeftUnwarned(te)) {
+            warnNoCodec(reach, name, walk);
+        }
+    }
+
+    /// Never warned about: `Object`. Nor is an interface or abstract class that a
+    /// supported class implements (`Number`, `CharSequence`, `Collection`: the value is written by its own class) or one
+    /// from `org.pragmatica` (the node registers the implementations of `Cause`, for one). `slice-api.md` states this list,
+    /// and what [#isPlacedForTheNode] adds to it, to users.
+    private boolean isLeftUnwarned(TypeElement te) {
+        var fqn = te.getQualifiedName().toString();
+
+        return OBJECT.equals(fqn) || isAbstract(te) && (hasSupportedSubtype(te) || fqn.startsWith(OWN_PACKAGES));
+    }
+
+    private boolean hasSupportedSubtype(TypeElement te) {
+        var open = types.erasure(te.asType());
+
+        return RuntimeCodecs.registered()
+                            .stream()
+                            .anyMatch(supported -> isSubtype(supported, open));
+    }
+
+    private boolean isSubtype(String supported, TypeMirror open) {
+        return Option.option(elements.getTypeElement(supported))
+                     .map(element -> types.isAssignable(types.erasure(element.asType()),
+                                                        open))
+                     .or(false);
+    }
+
+    /// #4474: a subtype of a registered type (`ArrayList`, `TreeMap`, `SortedSet`, `class Items extends
+    /// ArrayList<Leaf>`) is written by that type's codec and read back as that type's value, which is not an instance of
+    /// the subtype. A signature naming it is warned about too, because the load check accepts it.
+    private void warnReadAsSupertype(Reach reach, TypeMirror supertype, Walk walk) {
+        var type = types.erasure(reach.type()).toString();
+        var readAs = types.erasure(supertype).toString();
+
+        if (walk.warned().add(type)) {
+            processingEnv.getMessager()
+                         .printMessage(Diagnostic.Kind.WARNING,
+                                       "Slice %s: %s, reached via %s, is read back as %s, not as this type; a call that crosses nodes fails. Declare %s instead.".formatted(walk.model()
+                                                                                                                                                                                .simpleName(),
+                                                                                                                                                                            type,
+                                                                                                                                                                            reach.location(),
+                                                                                                                                                                            readAs,
+                                                                                                                                                                            readAs));
+        }
+    }
+
+    /// A type above `type` that the runtime registers a codec for, if there is one.
+    private Option<TypeMirror> registeredSupertype(TypeMirror type) {
+        for (var supertype : types.directSupertypes(type)) {
+            var found = RuntimeCodecs.isRegistered(TypeRef.of(types.erasure(supertype)))
+                        ? Option.<TypeMirror> some(supertype)
+                        : registeredSupertype(supertype);
+
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+
+        return Option.none();
+    }
+
+    /// An array the runtime registers no codec for (only `byte[]` and the like are) has none anywhere: nothing
+    /// generates one.
+    private void followArray(Reach reach, ArrayType array, Walk walk) {
+        var name = TypeRef.of(types.erasure(array));
+
+        if (isProvidedByRuntime(name)) {
+            return;
+        }
+
+        follow(reach.step(array.getComponentType(), "array element"),
+               walk);
+        warnNoCodec(reach, name, walk);
+    }
+
+    private void followComponent(Reach reach,
+                                 DeclaredType owner,
+                                 TypeElement te,
+                                 RecordComponentElement component,
+                                 Walk walk) {
+        var used = ((ExecutableType) types.asMemberOf(owner, component.getAccessor())).getReturnType();
+
+        follow(reach.member(used, te, component.getSimpleName()),
+               walk);
+    }
+
+    /// Returns whether the type has a codec: a type the generated factory cannot see gets none.
+    private boolean register(Reach reach, TypeElement te, TypeRef name, Walk walk) {
+        if (!isVisibleFrom(te,
+                           walk.model().packageName())) {
+            warnNoCodec(reach, name, walk);
+
+            return false;
+        }
+
+        if (walk.seen().add(name)) {
+            walk.entries().add(buildCodecEntryFromElement(te, name));
+        }
+
+        return true;
+    }
+
+    private boolean isVisibleFrom(TypeElement te, String packageName) {
+        var samePackage = elements.getPackageOf(te).getQualifiedName().contentEquals(packageName);
+
+        for (Element element = te; element instanceof TypeElement; element = element.getEnclosingElement()) {
+            var modifiers = element.getModifiers();
+
+            if (modifiers.contains(Modifier.PRIVATE) || !samePackage && !modifiers.contains(Modifier.PUBLIC)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// Once per slice and type.
+    private void warnNoCodec(Reach reach, TypeRef name, Walk walk) {
+        var type = types.erasure(reach.type()).toString();
+
+        if (!isPlacedForTheNode(reach, name, walk) && walk.warned().add(type)) {
+            processingEnv.getMessager()
+                         .printMessage(Diagnostic.Kind.WARNING,
+                                       "Slice %s: %s, reached via %s, %s".formatted(walk.model().simpleName(),
+                                                                                    type,
+                                                                                    reach.location(),
+                                                                                    codecProblem(type)));
+        }
+    }
+
+    private static String codecProblem(String type) {
+        return ARRIVES_UNRESOLVED.contains(type)
+               ? "arrives unresolved, so not equal to a resolved address that was sent. Declare the host and the port instead."
+               : "has no codec on a node; a call that crosses nodes fails." + replacementHint(type);
+    }
+
+    /// A type of the application or of `org.pragmatica` that the collectors of the named types placed has a generated
+    /// codec or is on the startup checklist for the node to supply. A platform type or an array has only a registered
+    /// codec, wherever it is named, so naming it in a signature does not silence the warning.
+    private static boolean isPlacedForTheNode(Reach reach, TypeRef name, Walk walk) {
+        return walk.seen()
+                   .contains(name)
+               && reach.type() instanceof DeclaredType declared
+               && declared.asElement() instanceof TypeElement te
+               && !PlatformTypes.isPlatformClass(te.getQualifiedName().toString());
+    }
+
+    private static String replacementHint(String type) {
+        return Option.option(REPLACEMENTS.get(type))
+                     .map(replacement -> " Declare " + replacement + " instead.")
+                     .or("");
+    }
+
+    private void refuseEndless(Reach reach, Walk walk) {
+        walk.endless().set(true);
+        processingEnv.getMessager()
+                     .printMessage(Diagnostic.Kind.ERROR,
+                                   "Slice %s: no codec can be generated for %s, reached via %s: the type expands without end.".formatted(walk.model()
+                                                                                                                                             .simpleName(),
+                                                                                                                                         types.erasure(reach.type()),
+                                                                                                                                         reach.shortPath()));
     }
 
     /// Collect codec entries for the type arguments of resource-qualified factory parameters.
@@ -321,8 +848,8 @@ final class CodecOverrideGenerator {
                                                          Set<TypeRef> seen,
                                                          List<CodecTypeEntry> entries,
                                                          List<TypeRef> requiredTypes) {
-        for (var dep : model.dependencies()) {
-            if (dep.isResource() && !dep.isConfigurationSection()) {
+        for (var dep : model.factoryResources()) {
+            if (!dep.isConfigurationSection()) {
                 collectTypeArguments(dep.interfaceType(), seen, entries, requiredTypes);
             }
         }
@@ -440,7 +967,7 @@ final class CodecOverrideGenerator {
                                                      Set<TypeRef> seen,
                                                      List<CodecTypeEntry> entries,
                                                      List<TypeRef> requiredTypes) {
-        for (var dep : model.dependencies()) {
+        for (var dep : model.factoryResources()) {
             if (dep.isPublisher()) {
                 dep.publisherMessageType()
                    .onPresent(msgType -> addCodecEntryByName(TypeRef.of(msgType),
@@ -456,7 +983,7 @@ final class CodecOverrideGenerator {
                                                 List<CodecTypeEntry> entries,
                                                 List<TypeRef> requiredTypes) {
         // From StreamPublisher<T> and StreamAccess<T> dependencies
-        for (var dep : model.dependencies()) {
+        for (var dep : model.factoryResources()) {
             if (dep.isStreamResource()) {
                 dep.streamEventType()
                    .onPresent(eventType -> addCodecEntryByName(TypeRef.of(eventType),

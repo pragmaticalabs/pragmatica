@@ -16,7 +16,6 @@ import org.pragmatica.aether.environment.InstanceId;
 import org.pragmatica.aether.environment.InstanceStatus;
 import org.pragmatica.aether.environment.InstanceType;
 import org.pragmatica.aether.environment.MarketOptions;
-import org.pragmatica.aether.environment.NodeGroupConfig;
 import org.pragmatica.aether.environment.OperationId;
 import org.pragmatica.aether.environment.PlacementHint;
 import org.pragmatica.aether.environment.ProvisionContext;
@@ -745,36 +744,34 @@ class HetznerComputeProviderTest {
                     .containsEntry(HetznerComputeProvider.NODE_ID_LABEL, "node-abc");
         }
 
+        /// #1027, on the call the client-side bootstrap makes: the planned node id in the context is the identity stamped on the
+        /// server. The caller's attribution key only keys the returned node.
         @Test
-        void waveNodeGroupWithClusterTag_stampsRealCluster() {
-            // 11 characters: the longest cluster name whose minted ids still name a Hetzner server (<cluster>-<nodeId>, 63 characters)
-            // #442 v2b — WaveExecutor now threads the real cluster name into the group tags; this
-            // proves that input reaches the VM label via CloudProviderSupport.toContext → provider.
+        void provisionOne_stampsThePlannedIdentityOnTheServer() {
             testClient.createServerResponse = Promise.success(runningServer(42, "aether-test"));
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("eu-1"), "core", 1, "cx22", "fsn1",
-                                                        Map.of("aether-cluster", "prodcluster",
-                                                               "aether-source", "eu-1",
-                                                               "aether-role", "core"));
+            var context = ProvisionContext.forBootstrap(clusterName("prodcluster").unwrap(), "core", sourceNameOrDefault("eu-1"), "aether-prodcluster-node-planned");
+            var spec = ProvisionSpec.provisionSpec(InstanceType.ON_DEMAND, "cx22", "core", context).unwrap();
 
-            CloudProviderSupport.provisionVia(provider, group).await().onFailure(cause -> assertThat(cause).isNull());
+            CloudProviderSupport.provisionOne(provider, "eu-1-core-0", spec).await().onFailure(cause -> assertThat(cause).isNull());
 
             assertThat(testClient.lastCreateServerRequest.labels())
                     .containsEntry("aether-cluster", "prodcluster")
-                    .containsEntry("aether-role", "core");
+                    .containsEntry("aether-role", "core")
+                    .containsEntry(HetznerComputeProvider.NODE_ID_LABEL, "aether-prodcluster-node-planned");
         }
 
         @Test
         void emptyClusterContext_fallsBackToConfigDiscoveryName() {
             // On a RUNNING node the provider config carries the cluster name (from [cloud.discovery]
-            // cluster_name), so even an empty-tag context resolves a real name rather than "unknown".
-            // This is why the wave gap is latent in production and surfaces only when the config name
-            // is also absent (e.g. an older jar) — the label is never left blank.
+            // cluster_name), so even a context with no cluster resolves a real name rather than "unknown".
+            // The label is never left blank.
             var configWithName = CONFIG.withDiscovery(clusterName("prod-cluster").unwrap());
             var providerWithName = HetznerComputeProvider.hetznerComputeProvider(testClient, configWithName).unwrap();
             testClient.createServerResponse = Promise.success(runningServer(42, "aether-test"));
-            var group = NodeGroupConfig.nodeGroupConfig(sourceNameOrDefault("eu-1"), "core", 1, "cx22", "fsn1", Map.of());
+            var context = ProvisionContext.provisionContext(Option.empty(), "core", sourceNameOrDefault("eu-1"), ProvisionContext.PROVISIONED_BY_BOOTSTRAP);
+            var spec = ProvisionSpec.provisionSpec(InstanceType.ON_DEMAND, "cx22", "core", context).unwrap();
 
-            CloudProviderSupport.provisionVia(providerWithName, group).await().onFailure(cause -> assertThat(cause).isNull());
+            CloudProviderSupport.provisionOne(providerWithName, "eu-1-core-0", spec).await().onFailure(cause -> assertThat(cause).isNull());
 
             assertThat(testClient.lastCreateServerRequest.labels().get("aether-cluster"))
                     .as("empty context resolves the config discovery name, never left as 'unknown'")

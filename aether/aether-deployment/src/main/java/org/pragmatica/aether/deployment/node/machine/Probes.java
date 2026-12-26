@@ -261,6 +261,9 @@ sealed interface Probes {
                                                     legs));
     }
 
+    /// #4333: a batch equal to the list submitted last for this write, by the attempt or by a probe, is the same submission and
+    /// keeps its id. Any other batch is a new decision from a newer mirror and gets its own id; the lists sent before it can still
+    /// commit late (#4334).
     private static Transition submitted(NodeFsm fsm,
                                         Transition t,
                                         Artifact artifact,
@@ -268,13 +271,15 @@ sealed interface Probes {
                                         List<KVCommand<AetherKey>> batch,
                                         long correlation,
                                         int probe) {
-        var recorded = write.withProbing(write.probing().resubmitted(correlation));
+        var submission = write.probing().last().followedBy(batch, fsm::newSubmissionId);
+        var recorded = write.withProbing(write.probing().resubmitted(correlation, submission));
 
         return t.update(artifact,
                         rec -> rec.withWrite(some(recorded)))
                 .emit(new NodeFsmEffect.Submit(t.incarnation(),
                                                artifact,
                                                correlation,
+                                               submission.submissionId(),
                                                write.attempt(),
                                                probe,
                                                batch))

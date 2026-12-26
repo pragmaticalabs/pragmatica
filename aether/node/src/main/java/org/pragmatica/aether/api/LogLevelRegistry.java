@@ -15,7 +15,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.LogLevelValue;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.messaging.MessageReceiver;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.ClusterNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.lang.Promise;
@@ -31,16 +31,16 @@ import org.slf4j.LoggerFactory;
 public class LogLevelRegistry {
     private static final Logger log = LoggerFactory.getLogger(LogLevelRegistry.class);
 
-    private final RabiaNode<KVCommand<AetherKey>> clusterNode;
+    private final ClusterNode<KVCommand<AetherKey>> clusterNode;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final Map<String, String> registry = new ConcurrentHashMap<>();
 
-    private LogLevelRegistry(RabiaNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
+    private LogLevelRegistry(ClusterNode<KVCommand<AetherKey>> clusterNode, KVStore<AetherKey, AetherValue> kvStore) {
         this.clusterNode = clusterNode;
         this.kvStore = kvStore;
     }
 
-    public static LogLevelRegistry logLevelRegistry(RabiaNode<KVCommand<AetherKey>> clusterNode,
+    public static LogLevelRegistry logLevelRegistry(ClusterNode<KVCommand<AetherKey>> clusterNode,
                                                     KVStore<AetherKey, AetherValue> kvStore) {
         var registry = new LogLevelRegistry(clusterNode, kvStore);
 

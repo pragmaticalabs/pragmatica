@@ -24,7 +24,9 @@ class StreamEntriesFirstWriteRaceTest {
     private static final long ENDED_LIFE = 5L;
     private static final long LIFE = 11L;
     private static final int WRITERS = 6;
-    private static final int ROUNDS = 2000;
+    /// Measured 2026-12-25 with a plain `put` at either install, on 4 processors (affinity and ActiveProcessorCount), 20 runs:
+    /// the first round already lost a write in every run, and at least 199 of 200 rounds did.
+    private static final int ROUNDS = 200;
     private static final long SPIN_DEADLINE_NANOS = TimeUnit.SECONDS.toNanos(5);
 
     /// No state stored yet: the install is `putIfAbsent`.

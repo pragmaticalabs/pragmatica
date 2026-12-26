@@ -106,11 +106,6 @@ public final class JdbcJooqConnector implements JooqConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return Promise.lift(DatabaseConnectorError::databaseFailure, () -> checkHealth(dataSource)).recover(_ -> false);
-    }
-
-    @Override
     public Promise<Unit> stop() {
         return Promise.lift(DatabaseConnectorError::databaseFailure, () -> closeDataSource(dataSource));
     }
@@ -173,12 +168,6 @@ public final class JdbcJooqConnector implements JooqConnector {
         }
 
         return unit();
-    }
-
-    private static boolean checkHealth(DataSource dataSource) throws Exception {
-        try (var conn = dataSource.getConnection()) {
-            return conn.isValid(5);
-        }
     }
 
     private static Unit closeDataSource(DataSource dataSource) throws Exception {
@@ -247,13 +236,6 @@ public final class JdbcJooqConnector implements JooqConnector {
         @Override
         public <T> Promise<T> transactional(TransactionCallback<T> callback) {
             return callback.execute(this);
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.lift(DatabaseConnectorError::databaseFailure,
-                                () -> conn.isValid(5))
-                          .recover(_ -> false);
         }
 
         private <R extends Record> Result<R> txFetchOne(ResultQuery<R> query) {

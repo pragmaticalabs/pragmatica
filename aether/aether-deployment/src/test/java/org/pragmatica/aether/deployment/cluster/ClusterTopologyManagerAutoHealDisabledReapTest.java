@@ -4,18 +4,19 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 
 import org.apache.logging.log4j.Level;
+import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.testing.ControlledTime;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,10 +50,8 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.testlogging.LogCapture;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
-import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 
@@ -63,7 +62,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// for is not held; with auto-heal enabled the deletion happens as before.
 class ClusterTopologyManagerAutoHealDisabledReapTest {
     private static final NodeId SELF = nodeId("node-self").unwrap();
-    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000000001").unwrap();
+    private static final NodeId LOST = nodeId("aether-prod-node-01J00000000000000000HEAL01").unwrap();
     private static final String NODE_ID_TAG = "aether.node-id";
     private static final String LOGGER_NAME = "org.pragmatica.aether.deployment.cluster.ClusterTopologyManager";
 
@@ -81,16 +80,22 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     private final Set<NodeId> externalNodes = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean failNextListing = new AtomicBoolean(false);
     private final AtomicReference<Runnable> onNextListing = new AtomicReference<>(() -> {});
-    private final List<OperatorWarning> events = new CopyOnWriteArrayList<>();
+    private static final TimeSpan PATIENCE = timeSpan(5).seconds();
+
+    private final RecordedWarnings events = new RecordedWarnings();
     private LogCapture appender;
     private ClusterTopologyManager ctm;
+
+    /// Timers, retries and awaits run on this clock; it moves only inside a call of the test.
+    @RegisterExtension
+    final ControlledTime time = ControlledTime.controlledTime();
 
     @BeforeEach
     void setUp() {
         appender = LogCapture.capture(LOGGER_NAME, Level.WARN, false);
         ctm = ctmOver(new SourcedLifecycle(NodeLifecycleManager.nodeLifecycleManager(Option.some(new FakeProvider())), externalNodes::contains, effectfulListings));
         ctm.setRetirementRefusal(_ -> Option.none());
-        ctm.setOperatorWarningSink(OperatorWarningSink.handingOffTo(events::add));
+        ctm.setOperatorWarningSink(events.sink());
         ctm.activate();
         listing.set(List.of(instance("i-lost-1")));
     }
@@ -164,11 +169,11 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     }
 
     private long eventsOf(OperatorWarningCode code) {
-        return events.stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
+        return events.delivered().stream().filter(event -> event.code() == code && event.subject().equals(LOST.id())).count();
     }
 
     private List<String> eventMessages(OperatorWarningCode code) {
-        return events.stream().filter(event -> event.code() == code).map(OperatorWarning::message).toList();
+        return events.delivered().stream().filter(event -> event.code() == code).map(OperatorWarning::message).toList();
     }
 
     private boolean eventSeen(OperatorWarningCode code) {
@@ -181,8 +186,8 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
                        .anyMatch(message -> List.of(fragments).stream().allMatch(message::contains));
     }
 
-    private static void settle() {
-        await().pollDelay(Duration.ofMillis(700)).atMost(Duration.ofSeconds(5)).until(() -> true);
+    private void settle() {
+        time.advance(timeSpan(700).millis());
     }
 
     @Test
@@ -191,7 +196,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).as("the provider fake was never asked to terminate").isZero();
         assertThat(warned("instance-reap-held", LOST.id(), "NOT deleted", "reap of a departed or surplus node")).as("WARN: " + appender.messages()).isTrue();
@@ -201,7 +206,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void nodeRemoved_autoHealEnabled_terminatesTheInstance_andRaisesNoHeldEvent() {
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         assertThat(terminates.get()).isEqualTo(1);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
@@ -213,7 +218,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         disableAutoHeal();
 
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         ctm.onSwimFaulty(LOST);
         ctm.onSwimFaulty(LOST);
         settle();
@@ -226,13 +231,13 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void heldReap_whenAutoHealIsEnabledAgain_goesAheadOnTheNextSwimFaulty_andRaisesTheRecovery() {
         disableAutoHeal();
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
 
         autoHealEnabled.set(true);
         ctm.onSwimFaulty(LOST);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED));
+        time.until(() -> terminates.get() == 1, PATIENCE);
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED), PATIENCE);
         assertThat(eventMessages(OperatorWarningCode.INSTANCE_REAP_RELEASED)).anyMatch(message -> message.contains("enabled again") && message.contains(LOST.id()));
     }
 
@@ -240,11 +245,11 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void heldReap_whenTheNodeJoinsAgain_isClosedAsRejoined_andNothingIsTerminated() {
         disableAutoHeal();
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
 
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED), PATIENCE);
         assertThat(terminates.get()).isZero();
         assertThat(eventMessages(OperatorWarningCode.INSTANCE_REAP_RELEASED)).anyMatch(message -> message.contains("joined the cluster again") && message.contains("nothing was deleted"));
     }
@@ -255,13 +260,13 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void heldReap_afterTheManagerIsDeactivatedAndActivatedAgain_isHeldAndAnnouncedAgain() {
         disableAutoHeal();
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 1);
+        time.until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 1, PATIENCE);
 
         ctm.deactivate();
         ctm.activate();
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 2);
+        time.until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 2, PATIENCE);
         assertThat(terminates.get()).isZero();
     }
 
@@ -273,7 +278,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(listings.get()).as("the first attempt ran, so the held event is the retry's").isEqualTo(1);
         assertThat(terminates.get()).as("the retry did not reach the provider").isZero();
@@ -286,7 +291,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
     }
 
@@ -299,7 +304,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         ctm.drainNode(LOST, DrainReason.OPERATOR_COMMAND);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).as("an operator-requested retirement is not an automatic deletion").isFalse();
     }
 
@@ -325,12 +330,12 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         ctm.setRetirementRefusal(_ -> refusal.get());
         refusal.set(Option.some("still an installed voter"));
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> warned("REFUSED"));
+        time.until(() -> warned("REFUSED"), PATIENCE);
 
         disableAutoHeal();
         refusal.set(Option.none());
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isZero();
     }
@@ -340,11 +345,11 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         ctm.setRetirementRefusal(_ -> refusal.get());
         refusal.set(Option.some("still an installed voter"));
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> warned("REFUSED"));
+        time.until(() -> warned("REFUSED"), PATIENCE);
 
         refusal.set(Option.none());
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
     }
 
     /// `drainNode` itself refuses a voter, so a drain reaches its grace reap refused only when the node became a voter after the drain was
@@ -363,12 +368,12 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         voterAfterTheDrainWasAccepted();
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.OPERATOR_COMMAND);
-        await().atMost(Duration.ofSeconds(5)).until(() -> warned("REFUSED"));
+        time.until(() -> warned("REFUSED"), PATIENCE);
         assertThat(terminates.get()).as("arming: refused while it votes").isZero();
 
         refusal.set(Option.none());
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
     }
 
@@ -377,11 +382,11 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         voterAfterTheDrainWasAccepted();
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> warned("REFUSED"));
+        time.until(() -> warned("REFUSED"), PATIENCE);
 
         refusal.set(Option.none());
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
     }
 
     /// The same refusal path, an automatic origin: held.
@@ -390,11 +395,11 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         voterAfterTheDrainWasAccepted();
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
-        await().atMost(Duration.ofSeconds(5)).until(() -> warned("REFUSED"));
+        time.until(() -> warned("REFUSED"), PATIENCE);
 
         refusal.set(Option.none());
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isZero();
     }
@@ -406,10 +411,10 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         disableAutoHeal();
         record.directedReaps().add(LOST);
-        record.seenInstances().add(LOST);
-        record.unconfirmedReaps().add(LOST);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
     }
 
@@ -420,7 +425,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isZero();
         assertThat(warned("instance-reap-held", LOST.id(), "drain-grace reap")).isTrue();
@@ -430,7 +435,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void joinGraceReap_autoHealEnabled_terminates() {
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
     }
 
@@ -442,7 +447,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         ctm.drainNode(LOST, DrainReason.OVERPROVISION_SCALE_DOWN);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isZero();
     }
@@ -452,7 +457,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         counted.set(Set.of(SELF, nodeId("node-b").unwrap(), nodeId("node-c").unwrap()));
         ctm.drainNode(LOST, DrainReason.OVERPROVISION_SCALE_DOWN);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
     }
 
     /// Entry: the replacement protocol's drain is a directed retirement of a node the cluster replaced, not the heal acting: not held.
@@ -462,7 +467,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         ctm.drainNode(LOST, DrainReason.REPLACED);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
     }
 
@@ -471,12 +476,12 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void directedReap_doesNotExemptTheSameNodeLostLater() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.OPERATOR_COMMAND);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         relist();
 
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isEqualTo(1);
     }
@@ -486,12 +491,12 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void directedReap_doesNotExemptALaterAutomaticDrainOfTheSameNode() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.OPERATOR_COMMAND);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         relist();
 
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isEqualTo(1);
     }
@@ -502,10 +507,10 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         var record = (ClusterTopologyManagerRecord) ctm;
 
         disableAutoHeal();
-        record.seenInstances().add(LOST);
-        record.unconfirmedReaps().add(LOST);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isZero();
         assertThat(warned("instance-reap-held", LOST.id(), "re-check of an unconfirmed termination")).as("WARN: " + appender.messages()).isTrue();
@@ -515,10 +520,10 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void recheckOfAnUnconfirmedTermination_autoHealEnabled_terminates() {
         var record = (ClusterTopologyManagerRecord) ctm;
 
-        record.seenInstances().add(LOST);
-        record.unconfirmedReaps().add(LOST);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::asSeen);
+        record.marks().asked(LOST, record.tenure().current(), MarkRecord::raised);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         assertThat(eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD)).isFalse();
     }
 
@@ -529,28 +534,28 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void operatorCommandReapDone_thenNodeRemoved_raisesNoHeldEvent() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.OPERATOR_COMMAND);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
 
         lost();
         settle();
 
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).as("held for a deleted instance: " + eventMessages(OperatorWarningCode.INSTANCE_REAP_HELD)).isZero();
-        assertThat(((ClusterTopologyManagerRecord) ctm).abandonedReaps()).doesNotContain(LOST);
+        assertThat(((ClusterTopologyManagerRecord) ctm).marks().read(LOST).parked()).as("a parked reap").isFalse();
     }
 
     @Test
     void replacedReapDone_thenNodeRemoved_raisesNoHeldEvent() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
 
         lost();
         settle();
 
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).as("held for a replaced, deleted instance: " + eventMessages(OperatorWarningCode.INSTANCE_REAP_HELD)).isZero();
-        assertThat(((ClusterTopologyManagerRecord) ctm).abandonedReaps()).doesNotContain(LOST);
+        assertThat(((ClusterTopologyManagerRecord) ctm).marks().read(LOST).parked()).as("a parked reap").isFalse();
     }
 
     /// The reverse order: the node's removal was held first, then the directed reap deletes the instance, so the held event is closed with the release.
@@ -558,9 +563,9 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void nodeRemovedHeld_thenOperatorCommandReapDeletes_heldEventIsReleased() {
         disableAutoHeal();
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         ctm.drainNode(LOST, DrainReason.OPERATOR_COMMAND);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
 
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("held event left open after the instance was deleted").isEqualTo(1);
@@ -570,9 +575,9 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void nodeRemovedHeld_thenReplacedReapDeletes_heldEventIsReleased() {
         disableAutoHeal();
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
 
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED)).as("held event left open after the instance was deleted").isEqualTo(1);
@@ -583,7 +588,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     private void directedReapDoneThenAnotherInstanceUnderTheSameId() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         relist();
     }
@@ -602,7 +607,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(effectfulListings.get()).as("the check of a confirmed node is a pure read").isEqualTo(effectful);
         assertThat(terminates.get()).isEqualTo(1);
@@ -615,7 +620,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         orphanSweepFinds(LOST);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isEqualTo(1);
     }
@@ -623,14 +628,14 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     @Test
     void confirmedReap_thenOrphanUnderTheSameId_afterAnAutomaticReap_autoHealDisabled_isHeldAndAnnounced() throws ReflectiveOperationException {
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         disableAutoHeal();
         relist();
 
         orphanSweepFinds(LOST);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         settle();
         assertThat(terminates.get()).isEqualTo(1);
     }
@@ -641,7 +646,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void confirmedReap_thenTheSameInstanceStillListed_autoHealDisabled_isNotHeld() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         listing.set(List.of(instance("i-lost-1")));
 
@@ -655,7 +660,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void confirmedReap_thenOnlyATerminatedInstanceListed_autoHealDisabled_isNotHeld() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         listing.set(List.of(terminatedInstance("i-other-gone")));
 
@@ -672,7 +677,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         ctm.drainNode(LOST, DrainReason.REPLACED);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 2);
+        time.until(() -> terminates.get() == 2, PATIENCE);
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).isZero();
     }
 
@@ -684,7 +689,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         assertThat(terminates.get()).isEqualTo(1);
     }
 
@@ -696,7 +701,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         onNextListing.set(this::joinsAgain);
 
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> listings.get() > before);
+        time.until(() -> listings.get() > before, PATIENCE);
         settle();
 
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).isZero();
@@ -705,12 +710,12 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     /// #2457: with auto-heal ENABLED a never-joined instance that reuses an already-confirmed node id must not be left billing in silence:
     /// it is deleted (a second provider terminate) or announced (any operator event naming the node).
     private boolean reapedOrAnnounced() {
-        return terminates.get() >= 2 || events.stream().anyMatch(event -> event.subject().equals(LOST.id()));
+        return terminates.get() >= 2 || events.delivered().stream().anyMatch(event -> event.subject().equals(LOST.id()));
     }
 
     private void automaticReapConfirmedThenAnotherInstanceUnderTheSameId() {
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         relist();
     }
@@ -722,7 +727,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
         settle();
 
-        assertThat(reapedOrAnnounced()).as("terminates=%s events=%s", terminates.get(), events).isTrue();
+        assertThat(reapedOrAnnounced()).as("terminates=%s events=%s", terminates.get(), events.delivered()).isTrue();
     }
 
     @Test
@@ -732,7 +737,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         orphanSweepFinds(LOST);
         settle();
 
-        assertThat(reapedOrAnnounced()).as("terminates=%s events=%s", terminates.get(), events).isTrue();
+        assertThat(reapedOrAnnounced()).as("terminates=%s events=%s", terminates.get(), events.delivered()).isTrue();
     }
 
     /// #2457: the look the evidence-bearing trigger buys is a pure read. A join-grace reap of a confirmed id under which nothing new is listed
@@ -740,7 +745,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     @Test
     void confirmedReap_thenJoinGraceReapWithNothingNewListed_autoHealEnabled_terminatesNothingAndRaisesNoUnconfirmedEvent() {
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         var asked = listings.get();
 
@@ -749,7 +754,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         assertThat(listings.get()).as("the evidence-bearing trigger looks").isGreaterThan(asked);
         assertThat(terminates.get()).isEqualTo(1);
-        assertThat(events).as("a confirmed reap with nothing new under the id raises nothing").isEmpty();
+        assertThat(events.delivered()).as("a confirmed reap with nothing new under the id raises nothing").isEmpty();
     }
 
     /// #2457: the evidence belongs to the reap it started. Once that reap is confirmed, a later NodeRemoved of the node is again the no-op that asks
@@ -758,7 +763,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void confirmedReap_zombieReaped_thenNodeRemovedAgain_autoHealEnabled_asksTheProviderNothing() {
         automaticReapConfirmedThenAnotherInstanceUnderTheSameId();
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 2);
+        time.until(() -> terminates.get() == 2, PATIENCE);
         settle();
         var asked = listings.get();
 
@@ -774,13 +779,13 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     @Test
     void confirmedReap_joinGraceReLookCutOffByDeactivation_thenNodeRemovedAfterReactivation_autoHealEnabled_asksTheProviderNothing() {
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         var before = listings.get();
         onNextListing.set(ctm::deactivate);
 
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
-        await().atMost(Duration.ofSeconds(5)).until(() -> listings.get() > before);
+        time.until(() -> listings.get() > before, PATIENCE);
         settle();
         ctm.activate();
         settle();
@@ -798,7 +803,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     @Test
     void confirmedReap_secondReapOfTheSameNode_autoHealEnabled_asksTheProviderNothing() {
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         var asked = listings.get();
 
@@ -814,7 +819,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     @Test
     void confirmedReap_thenDrainGraceBackstopOfADirectedDrain_autoHealEnabled_asksTheProviderNothing() {
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         var asked = listings.get();
 
@@ -823,7 +828,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         assertThat(listings.get()).as("no provider call for the backstop of a drain that carries no evidence").isEqualTo(asked);
         assertThat(terminates.get()).isEqualTo(1);
-        assertThat(events).as("no false unconfirmed event").isEmpty();
+        assertThat(events.delivered()).as("no false unconfirmed event").isEmpty();
     }
 
     /// Forced interleaving: chain A lists a confirmed node and sees nothing new, and before A acts a concurrent chain B (which saw a new instance)
@@ -833,15 +838,15 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void confirmedReap_confirmationDroppedByAnotherChainWhileTheListingIsInFlight_autoHealDisabled_terminatesNothing() {
         disableAutoHeal();
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 1);
+        time.until(() -> terminates.get() == 1, PATIENCE);
         settle();
         listing.set(List.of(instance("i-lost-1")));
         var record = (ClusterTopologyManagerRecord) ctm;
         var before = listings.get();
-        onNextListing.set(() -> record.confirmedReaps().remove(LOST));
+        onNextListing.set(() -> record.marks().asked(LOST, record.tenure().current(), held -> held.renewedBy(record.marks().next(record.tenure().current()), false)));
 
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> listings.get() > before);
+        time.until(() -> listings.get() > before, PATIENCE);
         settle();
 
         assertThat(terminates.get()).as("a provider terminate with auto-heal disabled").isEqualTo(1);
@@ -856,7 +861,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         onNextListing.set(ctm::deactivate);
 
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> listings.get() > before);
+        time.until(() -> listings.get() > before, PATIENCE);
         settle();
 
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).as("a stale chain announced a hold").isZero();
@@ -871,7 +876,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
         onNextListing.set(this::reactivate);
 
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> listings.get() > before);
+        time.until(() -> listings.get() > before, PATIENCE);
         settle();
 
         assertThat(eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD)).as("a chain of an earlier activation announced a hold").isZero();
@@ -888,7 +893,7 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
 
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
 
-        await().atMost(Duration.ofSeconds(10)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_TERMINATION_UNCONFIRMED), timeSpan(10).seconds());
         assertThat(terminates.get()).isEqualTo(1);
     }
 
@@ -912,13 +917,13 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void confirmedReap_thenHeldZombieUnderTheSameId_whenAutoHealIsEnabledAgain_isDeleted() {
         directedReapDoneThenAnotherInstanceUnderTheSameId();
         ctm.drainNode(LOST, DrainReason.JOIN_GRACE_REAP);
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
 
         autoHealEnabled.set(true);
         ctm.onSwimFaulty(LOST);
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> terminates.get() == 2);
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED));
+        time.until(() -> terminates.get() == 2, PATIENCE);
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED), PATIENCE);
     }
 
     /// The directed reap closed the held mark: the rejoin that follows has nothing left to release, so the recovery is published once.
@@ -926,9 +931,9 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void nodeRemovedHeld_thenReplacedReapDeletes_rejoinReleasesNothingMore() {
         disableAutoHeal();
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_HELD), PATIENCE);
         ctm.drainNode(LOST, DrainReason.REPLACED);
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED) == 1);
+        time.until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_RELEASED) == 1, PATIENCE);
 
         joinsAgain();
         settle();
@@ -941,13 +946,13 @@ class ClusterTopologyManagerAutoHealDisabledReapTest {
     void heldThenRejoinThenLostAgain_isAnnouncedAgain() {
         disableAutoHeal();
         lost();
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 1);
+        time.until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 1, PATIENCE);
         ctm.onMembershipDecision(MembershipDecision.nodeJoined(LOST, List.of(SELF, LOST)));
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED));
+        time.until(() -> eventSeen(OperatorWarningCode.INSTANCE_REAP_RELEASED), PATIENCE);
 
         lost();
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 2);
+        time.until(() -> eventsOf(OperatorWarningCode.INSTANCE_REAP_HELD) == 2, PATIENCE);
     }
 
     /// The production lifecycle's `sourceOf` is total (a source is always named); the single-provider record names none, so this names the default.

@@ -30,20 +30,22 @@ import org.pragmatica.aether.node.ClusterIncarnationRegistrar;
 import org.pragmatica.aether.node.DhtReplicationSettlement;
 import org.pragmatica.aether.node.LeaderTerm;
 import org.pragmatica.aether.node.ObservedIncarnation;
+import org.pragmatica.aether.node.backup.BackupRemoteRegistrar;
 import org.pragmatica.aether.node.backup.BackupRestoreCoordinator;
 import org.pragmatica.aether.node.backup.BackupWarning;
 import org.pragmatica.aether.node.backup.GitBackupRepository;
 import org.pragmatica.aether.node.backup.KvBackupService;
+import org.pragmatica.aether.node.backup.LandingMarkWriter;
 import org.pragmatica.aether.slice.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.EncryptionMarkerCoveredKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EncryptionMarkerCoveredValue;
 import org.pragmatica.aether.slice.kvstore.BackupEntryCodec;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.aether.worker.metrics.SpokesmanPingLoop;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVNotificationRouter;
@@ -80,7 +82,7 @@ public sealed interface ClusterBootstrapAssembly {
     /// What `bootstrapModule` reads from the assembly built so far.
     record BootstrapModuleInputs(AetherNodeConfig config,
                                  KVStore<AetherKey, AetherValue> kvStore,
-                                 RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                 WorkerNode<KVCommand<AetherKey>> clusterNode,
                                  LeaderTerm leaderTerm,
                                  AetherNode.EpochSources epochSources,
                                  HlcClock hlcClock,
@@ -132,7 +134,7 @@ public sealed interface ClusterBootstrapAssembly {
     /// What `bootstrapRouting` reads from the assembly built so far.
     record BootstrapRoutingInputs(AetherNodeConfig config,
                                   KVStore<AetherKey, AetherValue> kvStore,
-                                  RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                  WorkerNode<KVCommand<AetherKey>> clusterNode,
                                   DHTNode dhtNode,
                                   LeaderTerm leaderTerm,
                                   AtomicReference<DHTConfig> cacheDhtConfig,
@@ -141,7 +143,6 @@ public sealed interface ClusterBootstrapAssembly {
                                   Supplier<Long> rabiaTermSupplier,
                                   ClusterTopologyManager clusterTopologyManager,
                                   DeploymentManager deploymentManager,
-                                  AbTestManager abTestManager,
                                   ArrayList<MessageRouter.Entry<?>> allEntries,
                                   LeaderReconciler leaderReconciler,
                                   BootstrapModule bootstrapModule,
@@ -208,7 +209,6 @@ public sealed interface ClusterBootstrapAssembly {
         var dhtSettlement = in.dhtSettlement();
         var clusterTopologyManager = in.clusterTopologyManager();
         var deploymentManager = in.deploymentManager();
-        var abTestManager = in.abTestManager();
         var leaderReconciler = in.leaderReconciler();
         var bootstrapModule = in.bootstrapModule();
         var epochSources = in.epochSources();
@@ -226,8 +226,7 @@ public sealed interface ClusterBootstrapAssembly {
                                    .onPut(AetherKey.BackupRestoreKey.class,
                                           (KVStoreNotification.ValuePut<AetherKey.BackupRestoreKey, AetherValue.BackupRestoreValue> put) -> onRestoreDecision(put,
                                                                                                                                                               bootstrapModule,
-                                                                                                                                                              deploymentManager,
-                                                                                                                                                              abTestManager))
+                                                                                                                                                              deploymentManager))
                                    .onPut(AetherKey.ClusterConfigKey.class,
                                           (KVStoreNotification.ValuePut<AetherKey.ClusterConfigKey, AetherValue.ClusterConfigValue> put) -> onClusterConfigPut(put,
                                                                                                                                                                clusterTopologyManager,
@@ -294,7 +293,7 @@ public sealed interface ClusterBootstrapAssembly {
         // self-healing, leader-armed shape as the bootstrap admin key; a restored value is left alone.
         var clusterIncarnationRegistrar = ClusterIncarnationRegistrar.clusterIncarnationRegistrar(ClusterIncarnationRegistrar.genesisLeg(() -> kvStore,
                                                                                                                                          clusterCommandApplier,
-                                                                                                                                         ClusterIncarnation.Mint.mint(config.deploymentEngine(),
+                                                                                                                                         ClusterIncarnation.Mint.mint(DeploymentEngine.FSM2,
                                                                                                                                                                       config.self())));
 
         allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class,
@@ -305,10 +304,16 @@ public sealed interface ClusterBootstrapAssembly {
         var kvBackupService = createKvBackupService(config, kvStore, nodeCodec, backupWarnings, clusterCommandApplier);
 
         kvBackupService.onPresent(service -> routeKvBackup(allEntries, service));
+        // #2981: on EVERY node, so a leader without [backup] still commits "no remote".
+        routeBackupRemote(allEntries,
+                          BackupRemoteRegistrar.backupRemoteRegistrar(config.self(),
+                                                                      kvStore,
+                                                                      clusterCommandApplier,
+                                                                      hasRemote(kvBackupService),
+                                                                      backupWarnings));
         // #1533: the restore decision precedes every cluster-state seeder — on EVERY node, so a leader
         // without [backup] still commits DISABLED and opens the gate its backup-enabled peers hold closed.
         var backupRestoreCoordinator = BackupRestoreCoordinator.backupRestoreCoordinator(config.self(),
-                                                                                         config.deploymentEngine(),
                                                                                          kvStore,
                                                                                          clusterCommandApplier,
                                                                                          restoreSource(config,
@@ -332,7 +337,10 @@ public sealed interface ClusterBootstrapAssembly {
                                                                                    BackupEntryCodec.backupEntryCodec(nodeCodec),
                                                                                    kvBackupRepository(backup),
                                                                                    warnings,
-                                                                                   markerCoverageAttestor(clusterCommandApplier)));
+                                                                                   markerCoverageAttestor(clusterCommandApplier),
+                                                                                   LandingMarkWriter.landingMarkWriter(config.self(),
+                                                                                                                       kvStore,
+                                                                                                                       clusterCommandApplier)::commit));
     }
 
     /// O-1219-ENC-B: the backup worker's attestation, submitted through consensus as a plain Put of the unit value (not
@@ -370,6 +378,19 @@ public sealed interface ClusterBootstrapAssembly {
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class, service::onValuePut));
         allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValueRemove.class, service::onValueRemove));
         allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class, service::onLeaderChange));
+    }
+
+    /// #2981 — whether this node backs up to a remote: the same repository answers here and in the backup service.
+    private static boolean hasRemote(Option<KvBackupService> kvBackupService) {
+        return kvBackupService.map(service -> service.repository()
+                                                     .hasRemote())
+                              .or(false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void routeBackupRemote(List<MessageRouter.Entry<?>> allEntries, BackupRemoteRegistrar registrar) {
+        allEntries.add(MessageRouter.Entry.route(KVStoreNotification.ValuePut.class, registrar::onValuePut));
+        allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class, registrar::onLeaderChange));
     }
 
     /// `ClusterConfigKey` KV-commit fan-out. CTM keeps its config-changed notification, AND —
@@ -421,25 +442,23 @@ public sealed interface ClusterBootstrapAssembly {
     /// at leader gain or on its task-group activation — does so BEFORE the restore lands, and sees an empty
     /// KV. A terminal restore decision re-drives each such component that has no put listener of its own
     /// for the keys it loaded: the bootstrap config seed (refused by the restore gate), the rollout manager
-    /// (`DeploymentKey`) and the A/B test manager (`AbTestKey`). Components that listen for puts of their
+    /// (`DeploymentKey`). Components that listen for puts of their
     /// restored keys are covered by those listeners, because the restore's writes publish ordinary puts.
     @Contract
     static void onRestoreDecision(KVStoreNotification.ValuePut<AetherKey.BackupRestoreKey, AetherValue.BackupRestoreValue> put,
                                   BootstrapModule bootstrapModule,
-                                  DeploymentManager deploymentManager,
-                                  AbTestManager abTestManager) {
+                                  DeploymentManager deploymentManager) {
         if (put.cause().value().outcome().isTerminal()) {
             bootstrapModule.retryIfNeeded();
             deploymentManager.reloadRestoredState();
-            abTestManager.reloadRestoredState();
         }
     }
 
     /// #2654: the incarnation-commit re-drive. While the life's incarnation is `ClusterIncarnation.NONE` the bootstrap
     /// module mints the core partition's ownership only provisionally, at incarnation 0 (know 0cced4f7d6), and on a fresh
     /// cluster the restore decision (`FRESH`) commits BEFORE the registrar's genesis, so this hook is the re-drive that
-    /// rewrites that record under the committed incarnation. It re-opens the module's attempt budget
-    /// ([BootstrapModule#onIncarnationCommitted]): a provisional mint that spent the last attempt must not leave the record
+    /// rewrites that record under the committed incarnation. It clears the module's count of
+    /// provisional mints ([BootstrapModule#onIncarnationCommitted]): mints that reached their cap must not leave the record
     /// at incarnation 0. The hook reads the incarnation from the put: it applies the put to the mirror the module's epoch supplier
     /// reads before it re-drives, so the re-drive mints at the committed incarnation whichever route the router
     /// delivers first (the mirror's own route sets the same value, so applying it twice is idempotent).

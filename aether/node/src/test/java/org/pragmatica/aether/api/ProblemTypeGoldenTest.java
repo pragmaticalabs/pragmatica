@@ -134,7 +134,6 @@ class ProblemTypeGoldenTest {
                                                       "org.pragmatica.aether.deployment.schema.SchemaError",
                                                       "org.pragmatica.aether.http.security.SecurityError",
                                                       "org.pragmatica.aether.update.DeploymentError",
-                                                      "org.pragmatica.aether.update.AbTestDeploymentError",
                                                       "org.pragmatica.aether.api.routes.SchemaRouteError",
                                                       "org.pragmatica.aether.api.routes.ScaleRouteError",
                                                       "org.pragmatica.aether.api.routes.CommunityRouteError",
@@ -147,7 +146,8 @@ class ProblemTypeGoldenTest {
                                                       "org.pragmatica.aether.slice.RateGuardError",
                                                       "org.pragmatica.aether.http.upload.UploadIngestError",
                                                       "org.pragmatica.aether.management.route.ManagementRouteError",
-                                                      "org.pragmatica.aether.http.handler.security.RoleEnforcer$AuthorizationError");
+                                                      "org.pragmatica.aether.http.handler.security.RoleEnforcer$AuthorizationError",
+                                                      "org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions$Refusal");
 
     /// Causes the runtimes answer that are neither `HttpStatusAware` nor in a sealed hierarchy: named so they are rows too.
     private static final List<String> EXTRA_UNROOTED = List.of("org.pragmatica.aether.invoke.InvocationAdmission$Error");

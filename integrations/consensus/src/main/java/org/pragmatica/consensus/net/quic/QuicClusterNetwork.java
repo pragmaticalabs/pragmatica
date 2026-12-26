@@ -52,6 +52,7 @@ import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.net.NetworkServiceMessage.ListConnectedNodes;
 import org.pragmatica.consensus.net.NoOfflineBuffering;
 import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.net.ReadmitGrace;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.net.quic.QuicTransportMetrics.DropSite;
 import org.pragmatica.consensus.topology.TopologyObserver;
@@ -85,6 +86,7 @@ import io.netty.handler.codec.quic.QuicStreamChannel;
 import io.netty.util.concurrent.Future;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 
 import static org.pragmatica.consensus.net.NetworkServiceMessage.ConnectNode;
 import static org.pragmatica.consensus.net.NetworkServiceMessage.DisconnectNode;
@@ -277,6 +279,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// also attempt, since one side is provably stuck and the cold-boot dual-Hello race
     /// window has long since passed.
     private final Map<NodeId, Long> firstObservedMissingMs = new ConcurrentHashMap<>();
+    /// Refuted identities already reported at WARN: the addresses where a dial for the id was answered by another node
+    /// (#1749). An entry ends when its id answers as itself (a successful attach), leaves the desired set or is removed.
+    private final Map<NodeId, Set<String>> refutedDials = new ConcurrentHashMap<>();
     private volatile LongSupplier wallClockMs = System::currentTimeMillis;
     private volatile LongSupplier reconcileTickOffsetMs = QuicClusterNetwork::drawReconcileTickOffsetMs;
 
@@ -313,21 +318,6 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// that a legitimately-slow handshake under load is NOT aborted, tight enough that a hung dial
     /// clears within a few reconciler ticks.
     private static final long CONNECTING_STALENESS_HELLO_TIMEOUT_FACTOR = 3L;
-    /// Tombstone-age grace floor (P3 inbound-readmit hardening). A REMOVED peer that completes
-    /// an AUTHENTICATED Hello but fails BOTH corroboration sources (FSM-membership AND raw-SWIM
-    /// aliveness) is normally kept tombstoned forever. That permanently wedges a false-DEAD
-    /// survivor whose corroboration evidence is itself unrecoverable (the S06 case: a docker IP
-    /// reshuffle destroyed SWIM alive-evidence, and gossip joins deliberately do not heal). The
-    /// accept-after-grace rule: a DELIBERATELY-drained node halts within the drain grace-terminate
-    /// window and can no longer handshake, so an authenticated Hello arriving AFTER that window is
-    /// a false-DEAD survivor, not a drained ghost — accept it (the authenticated Hello is itself
-    /// proof-of-life). Below the floor the original DENY stands (covers the deliberate-drain
-    /// window). A copy of the aether drain grace-terminate assumption `MembershipConfig.DEFAULT_SPLIT_TIMEOUT
-    /// (15s) × 2 = 30s` (aether/aether-deployment `MembershipConfig`): the consensus layer cannot depend on that
-    /// module, so the value is duplicated here and nothing keeps it in sync. The aether side reaps after the
-    /// operator-configurable `autoHealConfig.provisioningTimeout()` and the split timeout is configurable too, so
-    /// the authority for the real window is that module's, not this constant.
-    private static final long TOMBSTONE_READMIT_GRACE_FLOOR_MS = 30_000L;
     /// Multiple of the transport keepalive interval (= ClusterSync `pingInterval`) after which a
     /// CONNECTED peer that has received NO inbound frame on ANY lane is treated as a silent zombie
     /// and evicted for re-dial. Sized generously (`pingInterval * 8`): the transport sends a
@@ -1443,8 +1433,13 @@ public class QuicClusterNetwork implements ClusterNetwork {
         var stopPromise = oldServer != null
                           ? oldServer.stop()
                           : Promise.unitPromise();
-
-        return stopPromise.flatMap(_ -> rebuildAndStart(port, newServerSsl, newClientSsl));
+        // #4645: the old server's stop is bounded and can fail. FER (degrade forward): the failure is logged and the new
+        // server is started anyway, because without it the node accepts no peer until the next renewal. Guarantee earned:
+        // the rebuild is attempted whatever the stop's outcome; an old channel that still holds the port fails the bind,
+        // which the rotation reports.
+        return stopPromise.onFailure(cause -> log.warn("Stopping the old QUIC server did not complete, starting the new one anyway: {}",
+                                                       cause.message()))
+                          .fold(_ -> rebuildAndStart(port, newServerSsl, newClientSsl));
     }
 
     /// The release a re-check performs when it finds the network stopped, at both sites ([#startOnPort] #1461, [#rebuildAndStart]
@@ -1520,8 +1515,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// #3635: a failed start releases what it built, server AND client, before the failure is reported: both own an
     /// event-loop group, and the fields are overwritten by the next `startOnPort`, so an unreleased pair is orphaned for
     /// the life of the process. The fields are cleared and both releases are INITIATED here; the client's group then
-    /// terminates after Netty's default 2 s quiet period, which a failed start does not wait for (the server's own group was
-    /// already terminated by its failed bind). A retry therefore finds the fields empty and builds its own pair. A release
+    /// terminates on its own time, which a failed start does not wait for (the server's own group was already terminated by
+    /// its failed bind). A retry therefore finds the fields empty and builds its own pair. A release
     /// failure is logged; the start's own cause is what the caller sees.
     private Promise<Unit> onStartFailed(Cause cause) {
         log.error("Failed to start QUIC server: {}", cause.message());
@@ -1812,7 +1807,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
         // against any other identically; taken after beginConnecting succeeded, so each dial gets its own.
         var generation = state.nextDialGeneration();
 
-        log.info("Dial journal: attempt #{} to {} at {} started", attempt, peerId, address);
+        log.atLevel(dialLevel(peerId)).log("Dial journal: attempt #{} to {} at {} started", attempt, peerId, address);
         // Per-ATTEMPT dial timeout (H10, Wave 5): the timeout must NOT fail the dial promise —
         // `Promise.timeout` would race the Netty completion callbacks and DISCARD a late
         // handshake success (the established connection was orphaned, never attached, never
@@ -1892,7 +1887,11 @@ public class QuicClusterNetwork implements ClusterNetwork {
             return;
         }
 
-        log.info("Dial journal: attempt #{} to {} failed: {}", attempt, peer.id(), cause.message());
+        log.atLevel(dialLevel(peer.id()))
+           .log("Dial journal: attempt #{} to {} failed: {}",
+                attempt,
+                peer.id(),
+                cause.message());
         onConnectFailed(peer, cause);
     }
 
@@ -1964,7 +1963,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
             quicMetrics.onHandshakeFailure();
         }
 
-        log.warn("Failed to connect from {} to {}: {}", self, peer, cause.message());
+        logDialFailure(peer, cause);
         // Reset phase to EVICTED so a subsequent retry (via topology reconciler) can re-enter
         // CONNECTING. The dial failed from CONNECTING, so use `evictStaleConnecting`
         // (CONNECTING → EVICTED); the plain `evict()` only handles CONNECTED → EVICTED and would
@@ -1978,6 +1977,32 @@ public class QuicClusterNetwork implements ClusterNetwork {
         router.route(new NetworkServiceMessage.ConnectionFailed(peer.id(),
                                                                 ConnectionError.networkError(peer.address().asString(),
                                                                                              cause.message())));
+    }
+
+    /// A dead id whose address another node now answers is re-dialed for as long as it stays desired: the first
+    /// refutation of an id at an address is a WARN, each repeat a DEBUG. Every other dial failure stays a WARN.
+    private void logDialFailure(NodeInfo peer, Cause cause) {
+        if (cause instanceof QuicTransportError.IdentityMismatch mismatch && !firstRefutation(mismatch)) {
+            log.debug("Failed to connect from {} to {}: {}", self, peer, cause.message());
+
+            return;
+        }
+
+        log.warn("Failed to connect from {} to {}: {}", self, peer, cause.message());
+    }
+
+    /// The level of the lines every dial writes: a refuted id is re-dialed on every backoff step, so its lines drop to
+    /// DEBUG (#1749).
+    private Level dialLevel(NodeId peerId) {
+        return refutedDials.containsKey(peerId)
+               ? Level.DEBUG
+               : Level.INFO;
+    }
+
+    private boolean firstRefutation(QuicTransportError.IdentityMismatch mismatch) {
+        return refutedDials.computeIfAbsent(mismatch.expected(),
+                                            _ -> ConcurrentHashMap.newKeySet())
+                           .add(mismatch.address());
     }
 
     private void onPeerConnected(QuicPeerConnection connection,
@@ -2119,6 +2144,8 @@ public class QuicClusterNetwork implements ClusterNetwork {
         // LATER disconnect+drop warns immediately, and bound `lastDropWarnNanos` to live/recent peers
         // (same connect-time lifecycle as the sibling maps above).
         lastDropWarnNanos.remove(peerId);
+        // #1749: the id answered as itself, so a later refutation is a new fault and is a WARN again.
+        refutedDials.remove(peerId);
         // Event-driven eviction: a genuine channel close now evicts immediately, independent
         // of any outbound traffic (an idle follower<->follower link never writes, so the
         // write-path evictor would never notice). Registered EXACTLY ONCE per successful
@@ -3464,6 +3491,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     private void forgetLossWarnGates(NodeId peerId) {
+        refutedDials.remove(peerId);
         lastRefusalWarnNanos.keySet().removeIf(lane -> lane.peerId()
                                                            .equals(peerId));
         lastGiveUpWarnNanos.keySet().removeIf(lane -> lane.peerId()
@@ -3920,6 +3948,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// reconcile backoff stay mechanical and apply unchanged.
     @SuppressWarnings("JBCT-PAT-01")  // Iterate desired set, gate, dispatch
     private Unit reconcileAgainstDesired(Collection<NodeInfo> desired, Set<NodeId> connected, long nowMs) {
+        refutedDials.keySet().retainAll(desired.stream().map(NodeInfo::id).collect(Collectors.toSet()));
         for (var nodeInfo : desired) {
             var peerId = nodeInfo.id();
 
@@ -4183,7 +4212,9 @@ public class QuicClusterNetwork implements ClusterNetwork {
     }
 
     /// P3 tombstone-grace authority: accept an authenticated Hello from a both-corroboration-dead
-    /// REMOVED peer ONLY when the tombstone is at least [#TOMBSTONE_READMIT_GRACE_FLOOR_MS] old. A
+    /// REMOVED peer ONLY when the tombstone is at least [ReadmitGrace#FLOOR] old. Without it a false-DEAD
+    /// survivor whose corroboration evidence is itself unrecoverable (the S06 case: a docker IP reshuffle
+    /// destroyed SWIM alive-evidence, and gossip joins deliberately do not heal) stays tombstoned forever. A
     /// deliberately-drained node halts within the drain grace window and cannot complete a Hello
     /// after it, so an authenticated Hello past the floor is a false-DEAD survivor — the Hello
     /// itself is the proof-of-life. Below the floor the DENY stands (covers the deliberate-drain
@@ -4196,7 +4227,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
     /// testing). `true` when the tombstone age is at least the grace floor. Package-private so the
     /// QuicClusterNetwork test can assert the boundary without a wall-clock.
     static boolean tombstonePastGraceFloor(long tombstoneAgeNanos) {
-        return tombstoneAgeNanos >= TOMBSTONE_READMIT_GRACE_FLOOR_MS * 1_000_000L;
+        return tombstoneAgeNanos >= ReadmitGrace.FLOOR.nanos();
     }
 
     /// Clear the per-tombstone rejection counter on readmit and return the count it held (for the
@@ -4223,7 +4254,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
                     + "both corroboration sources dead — treating authenticated Hello as proof-of-life",
                      peerId,
                      state.phaseAgeNanos(System.nanoTime()) / 1_000_000L,
-                     TOMBSTONE_READMIT_GRACE_FLOOR_MS,
+                     ReadmitGrace.FLOOR.millis(),
                      rejections);
 
             return;
@@ -4254,10 +4285,11 @@ public class QuicClusterNetwork implements ClusterNetwork {
 
     @Contract
     private void reconcileDialPeer(NodeInfo peer, boolean forceInitiate) {
-        log.info("Missing-peer reconciler: re-dialing configured peer {} (phase={}, forceInitiate={})",
-                 peer.id(),
-                 Option.option(peers.get(peer.id())).map(PeerState::phase).map(Object::toString).or("ABSENT"),
-                 forceInitiate);
+        log.atLevel(dialLevel(peer.id()))
+           .log("Missing-peer reconciler: re-dialing configured peer {} (phase={}, forceInitiate={})",
+                peer.id(),
+                Option.option(peers.get(peer.id())).map(PeerState::phase).map(Object::toString).or("ABSENT"),
+                forceInitiate);
         connectPeer(peer, forceInitiate);
     }
 
@@ -4680,6 +4712,7 @@ public class QuicClusterNetwork implements ClusterNetwork {
         peers.clear();
         helloLabels.clear();
         reconnectBackoff.clear();
+        refutedDials.clear();
         if (promises.isEmpty()) {
             return Promise.unitPromise();
         }

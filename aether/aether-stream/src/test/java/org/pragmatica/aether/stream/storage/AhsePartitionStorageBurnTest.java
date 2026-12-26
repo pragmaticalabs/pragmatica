@@ -43,7 +43,7 @@ class AhsePartitionStorageBurnTest {
                     return pending;
                 };
 
-                var sealed = storage.seal(last)
+                var sealed = storage.seal(last, last)
                                     .fold(result -> {
                                         seen.set(storage.anchorVersion());
                                         return Promise.resolved(result);
@@ -57,7 +57,7 @@ class AhsePartitionStorageBurnTest {
                                       .isEqualTo(before + 1);
 
                 fixture.anchorOverride = null;
-                storage.seal(last).await().unwrap();
+                storage.seal(last, last).await().unwrap();
             }
         } finally {
             storage.close();

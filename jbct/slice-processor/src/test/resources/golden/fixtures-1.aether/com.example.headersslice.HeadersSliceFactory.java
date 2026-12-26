@@ -12,6 +12,7 @@ import org.pragmatica.aether.slice.ResourceProviderFacade;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceCreationContext;
 import org.pragmatica.aether.slice.SliceMethod;
+import org.pragmatica.http.routing.FileUpload;
 import org.pragmatica.http.routing.MultipartRequest;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -402,6 +403,31 @@ public final class HeadersSliceFactory {
                             var principal = (Principal) codec.read(buf);
                             var headers = (RequestHeaders) codec.read(buf);
                             return new com.example.headersslice.HeadersSliceFactory.WhoamiRequest(principal, headers);
+                        }),
+                    new SliceCodec.TypeCodec<org.pragmatica.http.routing.FileUpload>(org.pragmatica.http.routing.FileUpload.class,
+                        SliceCodec.deterministicTag("org.pragmatica.http.routing.FileUpload"),
+                        (codec, buf, val) -> {
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.fieldName());
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.filename());
+                            buf.writeByte(SliceCodec.TAG_STRING);
+                            SliceCodec.writeString(buf, val.contentType());
+                            codec.write(buf, val.content());
+                            buf.writeByte(SliceCodec.TAG_LONG);
+                            buf.writeLong(val.size());
+                        },
+                        (codec, buf) -> {
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "org.pragmatica.http.routing.FileUpload.fieldName");
+                            var fieldName = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "org.pragmatica.http.routing.FileUpload.filename");
+                            var filename = SliceCodec.readString(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_STRING, "org.pragmatica.http.routing.FileUpload.contentType");
+                            var contentType = SliceCodec.readString(buf);
+                            var content = (byte[]) codec.read(buf);
+                            SliceCodec.expectTag(buf, SliceCodec.TAG_LONG, "org.pragmatica.http.routing.FileUpload.size");
+                            var size = buf.readLong();
+                            return new org.pragmatica.http.routing.FileUpload(fieldName, filename, contentType, content, size);
                         })
                 ));
             }

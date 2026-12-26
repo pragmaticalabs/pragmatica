@@ -686,11 +686,20 @@ public final class OutputNullability {
     private static String unprovenForm(CstNavigator node) {
         return switch (node.rule()) {
             case "AddExpr", "MulExpr", "ExponentExpr" -> "an arithmetic expression is not proven non-null";
-            case "ConcatExpr" -> "a || expression is not proven non-null";
+            case "OtherExpr" -> unprovenOperator(node);
             case "CompareExpr", "IsExpr", "AndExpr", "OrExpr", "NotExpr" -> "a boolean expression is not proven non-null";
             case "PostfixExpr", "ArrayExpr" -> "a JSON, array or field access is not proven non-null";
             default -> "the " + node.rule() + " expression is not proven non-null";
         };
+    }
+
+    /// `||` concatenation, or any other operator of its level (JSON access, containment, overlap, matching).
+    private static String unprovenOperator(CstNavigator expression) {
+        var concatenation = expression.operatorTexts("AddExpr").stream().allMatch("||"::equals);
+
+        return concatenation
+               ? "a || expression is not proven non-null"
+               : "a JSON, array or field access is not proven non-null";
     }
 
     private static Nullability literal(CstNavigator literal) {
@@ -861,8 +870,9 @@ public final class OutputNullability {
 
     // --- columns proven by the WHERE of the same SELECT (rule C, #2889) ---
     /// The `relation.column` keys that a NULL-rejecting predicate proves non-null: a bare column in a top-level `AND`
-    /// conjunct of the `WHERE` - `IS NOT NULL`, a comparison, `BETWEEN`, `LIKE`/`ILIKE` or `IN (..)`. A conjunct under
-    /// `OR` or `NOT`, a negated form, a predicate on an expression, a subquery, `HAVING` and join `ON` prove nothing.
+    /// conjunct of the `WHERE` - `IS NOT NULL`, a comparison, `BETWEEN`, `LIKE`/`ILIKE` or `IN (..)`, the last four also
+    /// under `IS TRUE`. A conjunct under `OR`, `NOT` or any other `IS` form, a negated form, a predicate on an
+    /// expression, a subquery, `HAVING` and join `ON` prove nothing.
     private static Set<String> whereProven(CstNavigator core, List<Relation> relations) {
         var refs = new ArrayList<CstNavigator>();
 
@@ -880,52 +890,72 @@ public final class OutputNullability {
     }
 
     private static void collectConjunct(CstNavigator conjunct, List<CstNavigator> refs) {
-        // `NOT x` nests another NotExpr and has no CompareExpr child of its own, so it proves nothing here
-        conjunct.child("CompareExpr").onPresent(compare -> collectCompare(compare, refs));
+        // `NOT x` nests another NotExpr and has no IsExpr child of its own, so it proves nothing here
+        conjunct.child("IsExpr").onPresent(is -> collectIs(is, refs));
+    }
+
+    /// A row passes `x IS TRUE` only when `x` is true, so `x` proves what it proves as a conjunct. `col IS NOT NULL` and
+    /// `col NOTNULL` prove `col`. Every other `IS` form can hold for a row whose comparison is NULL or false, and a chain
+    /// of them (`x IS NULL IS TRUE`, `x IS TRUE = y`) is not read: neither proves anything.
+    private static void collectIs(CstNavigator is, List<CstNavigator> refs) {
+        var clause = is.child("IsClause");
+        var tests = is.children().size() - 1;
+
+        if (tests == 0 || (tests == 1 && clause.filter(OutputNullability::isTrue).isPresent())) {
+            is.child("CompareExpr").onPresent(compare -> collectCompare(compare, refs));
+        } else if (tests == 1 && clause.filter(OutputNullability::isNotNull).isPresent()) {
+            is.child("CompareExpr").flatMap(OutputNullability::bareColumnOperand).onPresent(refs::add);
+        }
     }
 
     private static void collectCompare(CstNavigator compare, List<CstNavigator> refs) {
-        var operands = compare.allChildren("IsExpr");
+        var tail = compare.child("CompareTail");
 
-        if (operands.isEmpty()) return;
-
-        if (compare.children().size() == 1) {
-            collectLone(operands.getFirst(), refs);
-
-            return;
-        }
-
-        if (compare.has("NotKW")) return;
-        // the comparison operator is an inline literal with no node of its own; only it gives CompareExpr a 2nd IsExpr
-        if (operands.size() == 2) {
-            // `= ALL (..)` over an empty set is true for a NULL row, so a quantified comparison proves nothing
-            if (operands.stream().anyMatch(operand -> chainTo(operand, "AnyAllExpr").isPresent())) return;
-
-            operands.forEach(operand -> bareColumnOperand(operand).onPresent(refs::add));
-
-            return;
-        }
-
-        if (compare.has("InExpr") || compare.has("BetweenExpr") || compare.has("LikeExpr")) {
-            bareColumnOperand(operands.getFirst()).onPresent(refs::add);
+        if (tail.isEmpty()) {
+            collectParenthesised(compare, refs);
+        } else {
+            compare.child("OtherExpr").onPresent(left -> collectCompared(left, tail.unwrap(), refs));
         }
     }
 
-    /// A comparison-free operand: `col IS NOT NULL` / `col NOTNULL` proves `col`, `( .. AND .. )` is its own
-    /// conjunction, anything else proves nothing.
-    private static void collectLone(CstNavigator operand, List<CstNavigator> refs) {
-        var clause = operand.child("IsClause");
+    private static void collectCompared(CstNavigator left, CstNavigator tail, List<CstNavigator> refs) {
+        if (tail.has("NotKW")) return;
+        // the comparison operator is an inline literal with no node of its own; only it gives CompareTail an OtherExpr
+        var right = tail.child("OtherExpr");
 
-        if (clause.isPresent()) {
-            if (isNotNull(clause.unwrap())) {
-                operand.child("AddExpr").flatMap(add -> chainTo(add, "ColRef")).onPresent(refs::add);
-            }
+        if (right.isPresent()) {
+            // `= ALL (..)` over an empty set is true for a NULL row, so a quantified comparison proves nothing
+            if (isQuantified(left) || isQuantified(right.unwrap())) return;
 
-            return;
+            bareColumnOperand(left).onPresent(refs::add);
+            bareColumnOperand(right.unwrap()).onPresent(refs::add);
+        } else if (tail.has("InExpr") || tail.has("BetweenExpr") || isUnquantifiedLike(tail)) {
+            bareColumnOperand(left).onPresent(refs::add);
         }
+    }
+
+    private static boolean isQuantified(CstNavigator operand) {
+        return chainTo(operand, "AnyAllExpr").isPresent();
+    }
+
+    /// `LIKE ALL (..)` and `ILIKE ALL (..)` over an empty set are true for a NULL row, so a quantified pattern proves
+    /// nothing, as a quantified comparison does.
+    private static boolean isUnquantifiedLike(CstNavigator tail) {
+        return tail.child("LikeExpr")
+                   .flatMap(like -> like.child("OtherExpr"))
+                   .filter(pattern -> !isQuantified(pattern))
+                   .isPresent();
+    }
+
+    /// `( .. AND .. )` is its own conjunction; any other comparison-free operand proves nothing.
+    private static void collectParenthesised(CstNavigator operand, List<CstNavigator> refs) {
         // only a parenthesised PrimaryExpr has an Expr child
         chainTo(operand, "PrimaryExpr").flatMap(primary -> primary.child("Expr"))
                .onPresent(inner -> collectConjuncts(inner, refs));
+    }
+
+    private static boolean isTrue(CstNavigator clause) {
+        return clause.has("TrueKW") && !clause.has("NotKW");
     }
 
     private static boolean isNotNull(CstNavigator clause) {
@@ -933,7 +963,7 @@ public final class OutputNullability {
     }
 
     private static Option<CstNavigator> bareColumnOperand(CstNavigator operand) {
-        // an IS clause gives the IsExpr a second child, which stops the chain
+        // a comparison gives the CompareExpr a second child, which stops the chain
         return chainTo(operand, "ColRef");
     }
 

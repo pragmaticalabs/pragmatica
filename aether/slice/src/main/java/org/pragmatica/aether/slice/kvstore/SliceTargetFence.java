@@ -114,20 +114,6 @@ public sealed interface SliceTargetFence {
                      + " times by concurrent changes to the target or its blueprint and was NOT written; retry the request";
             }
         }
-
-        /// As [Contended], for a writer that committed a state of its own BEFORE the fenced write and could not compensate for the refusal
-        /// (the A/B test start, when removing its record failed too, #2964): the slice target was not written, but the writer's state was,
-        /// so the request is NOT safe to repeat and the message carries no retry hint (the CLI retries only a refusal that says "retry the
-        /// request").
-        record ContendedAfterStateChange(String write, int submissions, String state) implements SliceTargetFenceError {
-            @Override
-            public String message() {
-                return "Slice-target write " + write
-                     + " was refused " + submissions
-                     + " times by concurrent changes to the target or its blueprint and was NOT written; the A/B test is now in state " + state
-                     + ": inspect it, then roll it back";
-            }
-        }
     }
 
     /// The committed target of the key, typed.
@@ -200,17 +186,32 @@ public sealed interface SliceTargetFence {
                                                                          List<Mutation<AetherKey, AetherValue>> others) {
         return store.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
                     .toResult(SliceTargetFenceError.NoCommittedLeader.INSTANCE)
-                    .map(leader -> transaction(leader, writes, others));
+                    .map(leader -> transaction(leader,
+                                               List.of(),
+                                               writes,
+                                               others));
+    }
+
+    /// As [#transaction(KVStore, List, List)], with the mutations `before` ahead of the target writes. Subscribers are notified in the order
+    /// of the mutations, so what a target write is read against (its version routing) goes first.
+    static Result<LeaderTransaction<AetherKey, AetherValue>> transaction(KVStore<AetherKey, AetherValue> store,
+                                                                         List<Mutation<AetherKey, AetherValue>> before,
+                                                                         List<TargetWrite> writes,
+                                                                         List<Mutation<AetherKey, AetherValue>> after) {
+        return store.getTyped(LeaderKey.INSTANCE, LeaderValue.class)
+                    .toResult(SliceTargetFenceError.NoCommittedLeader.INSTANCE)
+                    .map(leader -> transaction(leader, before, writes, after));
     }
 
     private static LeaderTransaction<AetherKey, AetherValue> transaction(LeaderValue leader,
+                                                                         List<Mutation<AetherKey, AetherValue>> before,
                                                                          List<TargetWrite> writes,
-                                                                         List<Mutation<AetherKey, AetherValue>> others) {
-        var mutations = new ArrayList<Mutation<AetherKey, AetherValue>>();
+                                                                         List<Mutation<AetherKey, AetherValue>> after) {
+        var mutations = new ArrayList<Mutation<AetherKey, AetherValue>>(before);
         var guards = new ArrayList<ReadWitness<AetherKey>>();
 
         writes.forEach(write -> mutations.add(write.mutation()));
-        mutations.addAll(others);
+        mutations.addAll(after);
         writes.forEach(write -> addDistinct(guards, write.guards()));
 
         return new LeaderTransaction<>(mutations.getFirst().key(),
@@ -273,7 +274,8 @@ public sealed interface SliceTargetFence {
                : submit(write, apply, rebuild, rebuild, rebuilds + 1);
     }
 
-    /// Whether the results of an apply hold the acceptance of this transaction. Correlation survives batch merging (`TransactionResult`).
+    /// Whether the results of an apply hold the acceptance of this transaction. The result is matched on the
+    /// transaction id (`TransactionResult`).
     static boolean accepted(List<?> results, String transactionId) {
         return results.stream()
                       .anyMatch(result -> result instanceof KVCommand.TransactionResult outcome

@@ -228,7 +228,29 @@ class AetherNodeContentStorageWarnBootTest {
                                            ConfigurationProvider configProvider,
                                            Map<String, StorageConfig> storage,
                                            Option<BackupConfig> backup) {
-        var self = NodeId.nodeId("content-storage-warn-boot-test").unwrap();
+        return minimalConfig(NodeId.nodeId("content-storage-warn-boot-test").unwrap(),
+                             environment,
+                             storageEncryption,
+                             configProvider,
+                             storage,
+                             backup);
+    }
+
+    /// Same fixture for a node with the given id: for a boot test that starts more than one node.
+    static AetherNodeConfig minimalConfig(NodeId self,
+                                           Option<EnvironmentIntegration> environment,
+                                           Option<StorageEncryptionConfig> storageEncryption,
+                                           ConfigurationProvider configProvider,
+                                           Map<String, StorageConfig> storage) {
+        return minimalConfig(self, environment, storageEncryption, configProvider, storage, Option.none());
+    }
+
+    private static AetherNodeConfig minimalConfig(NodeId self,
+                                                  Option<EnvironmentIntegration> environment,
+                                                  Option<StorageEncryptionConfig> storageEncryption,
+                                                  ConfigurationProvider configProvider,
+                                                  Map<String, StorageConfig> storage,
+                                                  Option<BackupConfig> backup) {
         var selfInfo = NodeInfo.nodeInfo(self, nodeAddress("localhost", ClusterTestPorts.freeClusterPort()).unwrap());
 
         return AetherNodeConfig.builder()

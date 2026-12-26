@@ -13,14 +13,18 @@ import org.pragmatica.aether.slice.MethodName;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.aether.slice.stream.ConsumerGroupId;
+import org.pragmatica.aether.slice.stream.OwnerEpoch;
+import org.pragmatica.aether.slice.stream.StreamAddress;
 import org.pragmatica.aether.slice.stream.StreamUid;
 import org.pragmatica.cluster.state.kvstore.AssignmentGuarded;
 import org.pragmatica.cluster.state.kvstore.FencedWriteOnly;
 import org.pragmatica.cluster.state.kvstore.HolderGuarded;
 import org.pragmatica.cluster.state.kvstore.LeaderAuthorizedKey;
+import org.pragmatica.cluster.state.kvstore.PresenceGuarded;
 import org.pragmatica.cluster.state.kvstore.RestoreAuthorityKey;
 import org.pragmatica.cluster.state.kvstore.RetiredWithUnit;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
+import org.pragmatica.cluster.state.kvstore.ValueTypedKey;
 import org.pragmatica.cluster.state.kvstore.WriteOnceKey;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.api.CommunityId;
@@ -44,7 +48,14 @@ import static org.pragmatica.lang.Result.success;
 @Codec
 @CodecFor(MethodName.class)
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02", "JBCT-NAM-01"})
-public sealed interface AetherKey extends StructuredKey permits AetherKey.ClusterStateKey, AetherKey.RuntimeKey {
+public sealed interface AetherKey extends StructuredKey, ValueTypedKey permits AetherKey.ClusterStateKey, AetherKey.RuntimeKey {
+    /// The one type [AetherKeyWriteRule] declares for this key type: the store refuses a put of any other (#4546). A key
+    /// type whose rule names more than one overrides this with a type that covers exactly those.
+    @Override
+    default Class<?> valueType() {
+        return AetherKeyWriteRule.declaredValueType(this);
+    }
+
     String asString();
 
     /// State that belongs to the CLUSTER rather than to the nodes currently running it — operator
@@ -1211,6 +1222,36 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
     }
 
+    /// #2981: the key of the ONE committed fact "a remote backup is configured" of the cluster, whose value is [AetherValue.BackupRemoteValue].
+    /// Runtime state: a cold start writes it again from the configuration, so it is not backed up and a write of it does not make a backup due.
+    /// Replicated to workers. A
+    /// [LeaderAuthorizedKey]: only a leader transaction writes it. A [ValueTypedKey]: it holds nothing but its own value type.
+    record BackupRemoteKey() implements RuntimeKey, LeaderAuthorizedKey, ValueTypedKey {
+        public static final BackupRemoteKey INSTANCE = new BackupRemoteKey();
+        private static final String KEY = "backup-remote/current";
+
+        @Override
+        public Class<?> valueType() {
+            return AetherValue.BackupRemoteValue.class;
+        }
+
+        @Override
+        public String asString() {
+            return KEY;
+        }
+
+        @Override
+        public String toString() {
+            return KEY;
+        }
+
+        public static Result<BackupRemoteKey> backupRemoteKey(String key) {
+            return KEY.equals(key)
+                   ? success(INSTANCE)
+                   : BACKUP_REMOTE_KEY_FORMAT_ERROR.apply(key).result();
+        }
+    }
+
     record ConfigKey(String key, Option<NodeId> nodeScope) implements ClusterStateKey {
         private static final String CLUSTER_PREFIX = "config/";
         /// A node-scoped override lives under its own top-level prefix, never under [#CLUSTER_PREFIX]:
@@ -1571,34 +1612,6 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             }
 
             return success(new CommunityKey(communityId));
-        }
-    }
-
-    record AbTestKey(String testId) implements ClusterStateKey {
-        private static final String PREFIX = "ab-test/";
-
-        @Override
-        public String asString() {
-            return PREFIX + testId;
-        }
-
-        @Override
-        public String toString() {
-            return asString();
-        }
-
-        public static Result<AbTestKey> abTestKey(String key) {
-            if (!key.startsWith(PREFIX)) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            var id = key.substring(PREFIX.length());
-
-            if (id.isEmpty()) {
-                return AB_TEST_KEY_FORMAT_ERROR.apply(key).result();
-            }
-
-            return success(new AbTestKey(id));
         }
     }
 
@@ -2067,13 +2080,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
     Fn1<Cause, String> ADMISSION_EPOCH_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid admission-epoch key format: %s");
 
+    Fn1<Cause, String> BACKUP_REMOTE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid backup-remote key format: %s");
+
     Fn1<Cause, String> ACTIVATION_DIRECTIVE_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid activation key format: %s");
 
     Fn1<Cause, String> SCHEMA_VERSION_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-version key format: %s");
 
     Fn1<Cause, String> SCHEMA_MIGRATION_LOCK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid schema-lock key format: %s");
-
-    Fn1<Cause, String> AB_TEST_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid ab-test key format: %s");
 
     Fn1<Cause, String> CLUSTER_CONFIG_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid cluster-config key format: %s");
 
@@ -3081,6 +3094,11 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         private static final String PREFIX = "consumer-group/";
 
         @Override
+        public Class<?> valueType() {
+            return ConsumerGroupEntry.class;
+        }
+
+        @Override
         public Object guardKey() {
             return StreamConfigKey.streamConfigKey(streamName);
         }
@@ -3440,6 +3458,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         Fn1<Cause, String> PARTITION_META_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams partition-meta key format: %s");
 
+        Fn1<Cause, String> LANDING_MARK_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams landing-mark key format: %s");
+
+        Fn1<Cause, String> DECLARED_LOSS_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams declared-loss key format: %s");
+
         Fn1<Cause, String> CURSOR_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams cursor key format: %s");
 
         Fn1<Cause, String> CONSUMER_GROUP_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams group key format: %s");
@@ -3448,9 +3470,10 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
 
         Fn1<Cause, String> STREAM_HOLDER_KEY_FORMAT_ERROR = Causes.forOneValue("Invalid streams holder key format: %s");
 
-        /// Resolves a human address to the active stream uid (spec 3.2), whose value is [AetherValue.Streams.StreamNameIndexValue]. Cluster state,
-        /// backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped, whatever its value, so only a leader transaction writes it.
-        record StreamNameIndexKey(ResourceAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
+        /// Resolves a stream address of any kind to the active stream uid, whose value is [AetherValue.Streams.StreamNameIndexValue]. The address
+        /// stands in the key unescaped: no address contains a `/`. Cluster state, backed up. A [LeaderAuthorizedKey]: a bare `Put` is dropped,
+        /// whatever its value, so only a leader transaction writes it.
+        record StreamNameIndexKey(StreamAddress address) implements ClusterStateKey, LeaderAuthorizedKey {
             private static final String PREFIX = ROOT + "name-index/";
 
             @Override
@@ -3463,7 +3486,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return asString();
             }
 
-            public static StreamNameIndexKey streamNameIndexKey(ResourceAddress address) {
+            public static StreamNameIndexKey streamNameIndexKey(StreamAddress address) {
                 return new StreamNameIndexKey(address);
             }
 
@@ -3505,9 +3528,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
         }
 
         /// The committed placement of one partition of a stream (spec 3.2), whose value is [AetherValue.Streams.PartitionMetaValue]. Cluster state,
-        /// backed up. A [LeaderAuthorizedKey].
-        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey {
+        /// backed up. A [LeaderAuthorizedKey]. A [ValueTypedKey]: it holds nothing but its own value type.
+        record PartitionMetaKey(StreamUid uid, int partition) implements ClusterStateKey, LeaderAuthorizedKey, ValueTypedKey {
             private static final String PREFIX = ROOT + "partition-meta/";
+
+            @Override
+            public Class<?> valueType() {
+                return AetherValue.Streams.PartitionMetaValue.class;
+            }
 
             @Override
             public String asString() {
@@ -3540,6 +3568,107 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return Result.all(Streams.uid(parts[0], error),
                                   Streams.number(parts[1], error))
                              .map(PartitionMetaKey::new);
+            }
+        }
+
+        /// #2981: how far the committed metadata of one partition has landed in the remote backup, whose value is
+        /// [AetherValue.Streams.LandingMarkValue]. Runtime state: it describes the backup, so it is not part of one and a write of it does not make
+        /// a backup due. Replicated to workers as [PartitionMetaKey] is. A [LeaderAuthorizedKey], and [PresenceGuarded] on the
+        /// [PartitionMetaKey] of the same partition: a mark is written only for a partition whose metadata is committed and stays
+        /// so. A [ValueTypedKey]: it holds nothing but its own value type.
+        record LandingMarkKey(StreamUid uid, int partition) implements RuntimeKey, LeaderAuthorizedKey, PresenceGuarded, ValueTypedKey {
+            private static final String PREFIX = ROOT + "landing-mark/";
+
+            @Override
+            public StructuredKey requiredKey() {
+                return new Streams.PartitionMetaKey(uid, partition);
+            }
+
+            @Override
+            public Class<?> valueType() {
+                return AetherValue.Streams.LandingMarkValue.class;
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition;
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public LandingMarkKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<LandingMarkKey> landingMarkKey(StreamUid uid, int partition) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.LandingMarkKey(uid, checked));
+            }
+
+            public static Result<LandingMarkKey> landingMarkKey(String key) {
+                var error = LANDING_MARK_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, LANDING_MARK_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 2, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<LandingMarkKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error))
+                             .map(LandingMarkKey::new);
+            }
+        }
+
+        /// The record of one declaration that every copy of a partition is lost, whose value is [AetherValue.Streams.DeclaredLossValue]. One key per
+        /// declaration: `epoch` is the epoch of the start that follows the declared loss (the store refuses that start until its check is built),
+        /// so a later declaration has a key of its own. Cluster state, backed up. A [LeaderAuthorizedKey] and a [ValueTypedKey]. The value refuses
+        /// to be replaced; after its stream is deleted, a later transaction of the catalog writer removes the record.
+        record DeclaredLossKey(StreamUid uid, int partition, OwnerEpoch epoch) implements ClusterStateKey, LeaderAuthorizedKey, ValueTypedKey {
+            private static final String PREFIX = ROOT + "declared-loss/";
+
+            @Override
+            public Class<?> valueType() {
+                return AetherValue.Streams.DeclaredLossValue.class;
+            }
+
+            @Override
+            public String asString() {
+                return PREFIX + uid.text() + "/" + partition + "/" + epoch.term() + "/" + epoch.seq();
+            }
+
+            @Override
+            public String toString() {
+                return asString();
+            }
+
+            /// Refuses at the codec decode path as well: the canonical constructor is the one enforcer (#4254, see `AetherKey.refuse`).
+            public DeclaredLossKey {
+                partition = Streams.nonNegativePartition(partition).fold(AetherKey::refuse, value -> value);
+            }
+
+            public static Result<DeclaredLossKey> declaredLossKey(StreamUid uid, int partition, OwnerEpoch epoch) {
+                return Streams.nonNegativePartition(partition).map(checked -> new Streams.DeclaredLossKey(uid,
+                                                                                                          checked,
+                                                                                                          epoch));
+            }
+
+            public static Result<DeclaredLossKey> declaredLossKey(String key) {
+                var error = DECLARED_LOSS_KEY_FORMAT_ERROR.apply(key);
+
+                return Streams.body(key, PREFIX, DECLARED_LOSS_KEY_FORMAT_ERROR)
+                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(parts -> fromParts(parts, error));
+            }
+
+            private static Result<DeclaredLossKey> fromParts(String[] parts, Cause error) {
+                return Result.all(Streams.uid(parts[0], error),
+                                  Streams.number(parts[1], error),
+                                  Streams.epoch(parts[2], parts[3], error))
+                             .map(DeclaredLossKey::new);
             }
         }
 
@@ -3577,14 +3706,14 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 var error = CURSOR_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, CURSOR_KEY_FORMAT_ERROR)
-                              .flatMap(text -> Streams.segments(text, 5, error))
+                              .flatMap(text -> Streams.segments(text, 4, error))
                               .flatMap(parts -> fromParts(parts, error));
             }
 
             private static Result<CursorKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
-                                  Streams.group(parts[1], parts[2], parts[3], error),
-                                  Streams.number(parts[4], error))
+                                  Streams.group(parts[1], parts[2], error),
+                                  Streams.number(parts[3], error))
                              .map(CursorKey::new);
             }
         }
@@ -3612,19 +3741,19 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 var error = CONSUMER_GROUP_KEY_FORMAT_ERROR.apply(key);
 
                 return Streams.body(key, PREFIX, CONSUMER_GROUP_KEY_FORMAT_ERROR)
-                              .flatMap(text -> Streams.segments(text, 4, error))
+                              .flatMap(text -> Streams.segments(text, 3, error))
                               .flatMap(parts -> fromParts(parts, error));
             }
 
             private static Result<Streams.ConsumerGroupKey> fromParts(String[] parts, Cause error) {
                 return Result.all(Streams.uid(parts[0], error),
-                                  Streams.group(parts[1], parts[2], parts[3], error))
+                                  Streams.group(parts[1], parts[2], error))
                              .map(Streams.ConsumerGroupKey::new);
             }
         }
 
         /// The durable fold checkpoint of one entity partition (spec 3.2), whose value is [AetherValue.Streams.EntityCheckpointValue]. Cluster
-        /// state, backed up. No key marker: the value is `MonotonicFenced`, so the fence is the value's.
+        /// state, backed up. No key marker: the value is `ScopedMonotonic`, so the fence is the value's.
         record EntityCheckpointKey(StreamUid uid, int partition) implements ClusterStateKey {
             private static final String PREFIX = ROOT + "entity-checkpoint/";
 
@@ -3715,7 +3844,7 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                 return Result.all(Streams.uid(parts[0], error),
                                   Streams.node(parts[1], error),
                                   Streams.artifactPart(parts[2], error),
-                                  Streams.attempt(parts[3], error))
+                                  Streams.longNumber(parts[3], error))
                              .map(StreamHolderKey::new);
             }
         }
@@ -3743,12 +3872,19 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
             return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseInt(digits).mapError(_ -> error));
         }
 
-        private static Result<Long> attempt(String text, Cause error) {
+        private static Result<Long> longNumber(String text, Cause error) {
             return Verify.ensure(text, Verify.Is::matches, CANONICAL_NUMBER, error).flatMap(digits -> Number.parseLong(digits).mapError(_ -> error));
         }
 
-        private static Result<ResourceAddress> address(String text, Cause error) {
-            return ResourceAddress.resourceAddress(text).mapError(_ -> error);
+        private static Result<OwnerEpoch> epoch(String term, String seq, Cause error) {
+            return Result.all(longNumber(term, error),
+                              longNumber(seq, error))
+                         .flatMap(OwnerEpoch::ownerEpoch)
+                         .mapError(_ -> error);
+        }
+
+        private static Result<StreamAddress> address(String text, Cause error) {
+            return StreamAddress.streamAddress(text).mapError(_ -> error);
         }
 
         private static Result<NodeId> node(String escaped, Cause error) {
@@ -3776,28 +3912,13 @@ public sealed interface AetherKey extends StructuredKey permits AetherKey.Cluste
                                  error);
         }
 
-        /// `<namespace>/<name>/<blueprint version>` with each free-text component escaped: `-` is no version, `v:<escaped>` is one (so no version and
-        /// an empty one stay distinct).
+        /// `<namespace>/<name>` with each component escaped. No blueprint version: the text is the same for every version of the declaring blueprint.
         private static String groupText(ConsumerGroupId group) {
-            return escape(group.namespace())
-                 + "/" + escape(group.name())
-                 + "/" + group.blueprintVersion()
-                              .map(version -> "v:" + escape(version))
-                              .or("-");
+            return escape(group.namespace()) + "/" + escape(group.name());
         }
 
-        private static Result<ConsumerGroupId> group(String namespace, String name, String version, Cause error) {
-            return Result.all(unescape(namespace, error), unescape(name, error), blueprintVersion(version, error)).map(ConsumerGroupId::new);
-        }
-
-        private static Result<Option<String>> blueprintVersion(String text, Cause error) {
-            if (text.equals("-")) {
-                return success(none());
-            }
-
-            return text.startsWith("v:")
-                   ? unescape(text.substring(2), error).map(Option::some)
-                   : error.result();
+        private static Result<ConsumerGroupId> group(String namespace, String name, Cause error) {
+            return Result.all(unescape(namespace, error), unescape(name, error)).map(ConsumerGroupId::consumerGroupId);
         }
 
         private static String escape(String text) {

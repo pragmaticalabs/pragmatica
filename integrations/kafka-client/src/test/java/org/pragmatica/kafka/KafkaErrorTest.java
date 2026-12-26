@@ -1,6 +1,7 @@
 package org.pragmatica.kafka;
 
 import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.DisconnectException;
 import org.apache.kafka.common.errors.NotEnoughReplicasAfterAppendException;
@@ -20,6 +21,7 @@ class KafkaErrorTest {
     void fromSend_metadataTimeout_isRetriable() {
         assertThat(KafkaError.fromSend(new TimeoutException("Failed to update metadata after 1000 ms."))).isInstanceOf(KafkaError.Retriable.class);
         assertThat(KafkaError.fromSend(new TimeoutException("Topic t not present in metadata after 1000 ms."))).isInstanceOf(KafkaError.Retriable.class);
+        assertThat(KafkaError.fromSend(new TimeoutException("Partition 5 of topic t with partition count 1 is not present in metadata after 1000 ms."))).isInstanceOf(KafkaError.Retriable.class);
     }
 
     @Test
@@ -98,5 +100,28 @@ class KafkaErrorTest {
 
         assertThat(cause.source().isPresent()).isTrue();
         assertThat(cause.message()).doesNotContain("big");
+    }
+
+    @Test
+    void message_retriable_namesTheClientClassWithoutItsText() {
+        assertThat(KafkaError.fromOperation(new TimeoutException("secret-value")).message()).isEqualTo("Kafka operation failed, retriable: TimeoutException");
+    }
+
+    @Test
+    void message_outcomeUnknown_namesTheClientClassWithoutItsText() {
+        assertThat(KafkaError.fromSend(new DisconnectException("secret-value")).message()).isEqualTo("Kafka produce outcome unknown: DisconnectException");
+    }
+
+    @Test
+    void message_fatal_namesTheClientClassWithoutItsText() {
+        assertThat(KafkaError.fromSend(new AuthenticationException("secret-value")).message()).isEqualTo("Kafka operation failed, fatal: AuthenticationException");
+    }
+
+    @Test
+    void message_wrappedFailure_namesTheInnermostCauseClassWithoutItsText() {
+        var failure = new KafkaException("Failed to construct kafka producer",
+                                         new KafkaException("secret-value", new ConfigException("secret-value")));
+
+        assertThat(KafkaError.fromOperation(failure).message()).isEqualTo("Kafka operation failed, fatal: KafkaException, caused by ConfigException");
     }
 }

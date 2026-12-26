@@ -9,18 +9,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.pragmatica.aether.deployment.cluster.DeploymentAtomicity;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterModel.SubmitKind;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.ArtifactJudgmentKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentApplyKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentOutcomeKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.ArtifactJudgmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRoute;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeclaredRouteValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentApplyValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
+import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.lang.Option;
 
 import org.junit.jupiter.api.Test;
@@ -33,6 +38,8 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.GET_ON
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.LIST;
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.blueprintOf;
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.committed;
+import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.failed;
+import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.published;
 import static org.pragmatica.aether.deployment.cluster.fsm2.RouteFixtures.publishRoutes;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -49,7 +56,7 @@ class RoutesClaimantTest {
     private static AppBlueprintValue version(BlueprintId id, String attempt, DeclaredRoute... routes) {
         var expanded = ExpandedBlueprint.expandedBlueprint(id, List.of(slice(ORDERS, 1, 1, Set.of())));
 
-        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(routes)));
+        return AppBlueprintValue.appBlueprintValue(expanded, false, attempt, Map.of(ORDERS, List.of(routes)), 1L);
     }
 
     private static Option<String> ownerOf(FsmHarness h, DeclaredRoute route) {
@@ -194,10 +201,8 @@ class RoutesClaimantTest {
         assertThat(gate(h)).as("and the gate opens").isTrue();
     }
 
-    /// Red when (ruling R2, one ROUTES draft in flight per blueprint): the put whose notification lags behind a refusal reindex is classified
-    /// `RESTORED` (the reindex put the new value in the mirror without `onBlueprintPut`) and the restore's bypass of `Routes.inFlight` submits a
-    /// second ROUTES draft beside the sweep's, which is derived over that very value and carries its witness. A draft in flight that is still
-    /// current (its blueprint witness is the value the mirror holds) is never repeated.
+    /// Red when (ruling R2, one ROUTES draft in flight per blueprint): the first put of an attempt, lagging behind a refusal reindex, is classified
+    /// `RESTORED` (#3864), or submits a second ROUTES draft beside the sweep's, which is derived over that very value and carries its witness.
     @Test
     void put_aNewAttemptReindexedByARefusalAddsNoSecondRoutesDraft() {
         var h = settledLeader();
@@ -224,7 +229,7 @@ class RoutesClaimantTest {
                                                                                        .isEqualTo(Option.some("attempt-2"));
         ticks(h, 1);
         assertThat(heldRoutes(h)).as("control: the sweep's redeclare at attempt-2 is in flight").hasSize(1);
-        assertThat(Routes.classify(h.model().blueprints.get(APP_ID), value)).as("the late put classifies").isEqualTo(Routes.Put.RESTORED);
+        assertThat(Routes.classify(h.model(), APP_ID, value)).as("the late put classifies").isEqualTo(Routes.Put.NEW_ATTEMPT);
         var before = h.submits(SubmitKind.ROUTES).size();
 
         h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
@@ -248,6 +253,185 @@ class RoutesClaimantTest {
         assertThat(h.submits(SubmitKind.ROUTES).size() - after).as("converged: no ROUTES write over 3 ticks (row %s)", settledRow).isZero();
         assertThat(ownerOf(h, LIST)).as("row owner").isEqualTo(Option.some(APP));
         assertThat(extra).as("ROUTES drafts submitted by the late put (in flight now %s; row after %s)", inFlight, settledRow).isZero();
+    }
+
+    /// Red when: a refusal reindex that reads another value of the attempt the mirror already holds (a restore) makes its put read as a first-time
+    /// put (#3864), or the restore repeats a ROUTES draft in flight that is still current (ruling R2: its blueprint witness is the value the mirror
+    /// holds).
+    @Test
+    void put_aRestoreReindexedByARefusalStaysARestoreAndAddsNoSecondRoutesDraft() {
+        var h = settledLeader();
+
+        publish(h, blueprintOf("attempt-1", LIST));
+        h.holdKinds = Set.of(SubmitKind.ROUTES);
+        publishRoutes(h, CORE_1);
+        var flip = heldRoutes(h);
+        var restored = blueprintOf("attempt-1", LIST, GET_ONE);
+
+        h.seedQuietly(new AppBlueprintKey(APP_ID), restored);
+        var refused = h.applyHeld(flip.getFirst().correlationId());
+
+        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        h.settle(flip.getFirst(), refused);
+        h.drain();
+        ticks(h, 1);
+        assertThat(heldRoutes(h)).as("control: the sweep's draft over the restored value is in flight").hasSize(1);
+        assertThat(Routes.classify(h.model(), APP_ID, restored)).as("the restore's put classifies").isEqualTo(Routes.Put.RESTORED);
+        var before = h.submits(SubmitKind.ROUTES).size();
+
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), restored));
+        assertThat(h.submits(SubmitKind.ROUTES).size() - before).as("ROUTES drafts submitted by the restore's put").isZero();
+    }
+
+    /// Red when (#3864): the put of an attempt that a refusal reindex brought into the mirror classifies as a restore: it reopens the row that a
+    /// fatal failure of that attempt left `Failed`, and the row ends `Published`. Only a put of an attempt the mirror held before the reindex is a
+    /// restore, so the second put of the same attempt is one and opens the row.
+    /// BEST_EFFORT, so that no rollback writes the blueprint: under ALL_OR_NOTHING the late apply record of the failed attempt rolls it back, and
+    /// that restore opens the row by right.
+    @Test
+    void put_aFirstTimePutBehindARefusalReindexKeepsAFailedRowFailed() {
+        var h = leader(DeploymentAtomicity.BEST_EFFORT, 0.5, CORE_1);
+
+        h.activate();
+        h.advance(h.settings.timing().postActivation() + 1);
+
+        publish(h, blueprintOf("attempt-1", LIST));
+        h.holdKinds = Set.of(SubmitKind.ROUTES);
+        publishRoutes(h, CORE_1);
+        var flip = heldRoutes(h);
+        var value = blueprintOf("attempt-2", LIST);
+        var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
+        var apply = new DeploymentApplyValue("attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+
+        h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
+        h.seedQuietly(new DeploymentApplyKey(APP_ID), apply);
+        h.seedQuietly(new AppBlueprintKey(APP_ID), value);
+        var refused = h.applyHeld(flip.getFirst().correlationId());
+
+        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        h.settle(flip.getFirst(), refused);
+        h.drain();
+        h.holdKinds = Set.of();
+        ticks(h, 1);
+        node(h, CORE_1, 11).writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, true);
+        h.drain();
+        var failedRow = Option.some(failed("attempt-2", "boom"));
+
+        assertThat(committed(h, LIST)).as("control: the fatal failure failed the row at attempt-2").isEqualTo(failedRow);
+        h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
+        h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
+        ticks(h, 2);
+        assertThat(committed(h, LIST)).as("the late first put leaves the row Failed").isEqualTo(failedRow);
+
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
+        ticks(h, 2);
+        assertThat(committed(h, LIST)).as("control: a second put of attempt-2 is a restore and opens the row")
+                                      .isEqualTo(Option.some(published("attempt-2")));
+    }
+
+    /// The rows attempt-2 (LIST and GET_ONE, over attempt-1's LIST) was failed at, under ALL_OR_NOTHING: the mirror learned attempt-2 from a refusal
+    /// reindex, its fatal failure failed both rows, then attempt-2's own records arrived in commit order, after the failure observation the harness
+    /// delivers early. The rollback is submitted and held; the first one expires within the ticks, and the mark, which the late put of attempt-2 kept,
+    /// derives the next one (#4049).
+    private static FsmHarness failedAttemptWithItsRollbackHeld() {
+        var h = leader(DeploymentAtomicity.ALL_OR_NOTHING, 0.5, CORE_1);
+
+        h.activate();
+        h.advance(h.settings.timing().postActivation() + 1);
+
+        publish(h, blueprintOf("attempt-1", LIST));
+        h.holdKinds = Set.of(SubmitKind.ROUTES);
+        publishRoutes(h, CORE_1);
+        var flip = heldRoutes(h);
+        var value = blueprintOf("attempt-2", LIST, GET_ONE);
+        var outcome = DeploymentOutcomeValue.inProgress(h.wallMs, 2L, "attempt-2");
+        var apply = new DeploymentApplyValue("attempt-2", Option.some(blueprintOf("attempt-1", LIST)), h.wallMs);
+
+        h.seedQuietly(new DeploymentOutcomeKey(APP_ID), outcome);
+        h.seedQuietly(new DeploymentApplyKey(APP_ID), apply);
+        h.seedQuietly(new AppBlueprintKey(APP_ID), value);
+        var refused = h.applyHeld(flip.getFirst().correlationId());
+
+        assertThat(refused).as("control: the flip is refused (its witness moved)").isInstanceOf(Settlement.Refused.class);
+        h.settle(flip.getFirst(), refused);
+        h.drain();
+        h.holdKinds = Set.of();
+        ticks(h, 1);
+        node(h, CORE_1, 11).writes(ORDERS, SliceObservedState.LOADING).fails(ORDERS, true);
+        h.drain();
+        assertThat(committed(h, LIST)).as("control: the fatal failure failed LIST at attempt-2")
+                                      .isEqualTo(Option.some(failed("attempt-2", "boom")));
+        assertThat(committed(h, GET_ONE)).as("control: the fatal failure failed GET_ONE at attempt-2")
+                                         .isEqualTo(Option.some(failed("attempt-2", "boom")));
+        h.holdKinds = Set.of(SubmitKind.ROLLBACK);
+        h.deliver(new ClusterInput.KvPut(new DeploymentOutcomeKey(APP_ID), outcome));
+        h.deliver(new ClusterInput.KvPut(new DeploymentApplyKey(APP_ID), apply));
+        h.deliver(new ClusterInput.KvPut(new AppBlueprintKey(APP_ID), value));
+        ticks(h, 2);
+        assertThat(heldRollbacks(h)).as("control: the rollback of attempt-2 expired and was decided again; none has committed").hasSize(2);
+        return h;
+    }
+
+    /// The attempts the permanent mark of ORDERS judged, `none` without a mark.
+    private static Option<Set<String>> judged(FsmHarness h) {
+        return h.store.get(new ArtifactJudgmentKey(ORDERS))
+                      .map(ArtifactJudgmentValue.class::cast)
+                      .filter(ArtifactJudgmentValue::permanentFailure)
+                      .map(ArtifactJudgmentValue::judgedAttempts);
+    }
+
+    private static List<ClusterEffect.Submit> heldRollbacks(FsmHarness h) {
+        return h.held.values().stream().filter(s -> s.kind() == SubmitKind.ROLLBACK).toList();
+    }
+
+    /// Red when (#3864): under ALL_OR_NOTHING the late first put of the failed attempt classifies as a restore and reopens its `Failed` rows before
+    /// any rollback has committed.
+    @Test
+    void put_aFirstTimePutBeforeTheRollbackCommitsKeepsTheFailedRowsFailed() {
+        var h = failedAttemptWithItsRollbackHeld();
+
+        assertThat(committed(h, LIST)).as("the late first put leaves LIST Failed")
+                                      .isEqualTo(Option.some(failed("attempt-2", "boom")));
+        assertThat(committed(h, GET_ONE)).as("the late first put leaves GET_ONE Failed")
+                                         .isEqualTo(Option.some(failed("attempt-2", "boom")));
+    }
+
+    /// Red when (#4049): the late first put of a failed attempt removes the mark that judged it. The rollback is derived from that mark, so one that
+    /// is refused or expires after the put would never be decided again.
+    @Test
+    void put_aFirstTimePutOfAFailedAttemptKeepsTheMarkThatJudgedIt() {
+        var h = failedAttemptWithItsRollbackHeld();
+
+        assertThat(judged(h)).as("the mark of attempt-2 stands").isEqualTo(Option.some(Set.of("attempt-2")));
+    }
+
+    /// Red when (#972): a committed rollback leaves the previous blueprint's row `Failed`, or publishes the failed attempt's content (GET_ONE,
+    /// which only attempt-2 declares). The restore carries the rolled-back attemptId, so the reopened row is at attempt-2. The first rollback is
+    /// refused: attempt-2's own target committed after it was drafted, and it carries the target of attempt-1 (#4049). The next one commits, and
+    /// the restore removes the mark, although the restored value carries the attempt it judged.
+    @Test
+    void restore_aCommittedRollbackPublishesThePreviousBlueprintNotTheFailedOne() {
+        var h = failedAttemptWithItsRollbackHeld();
+        var rollback = heldRollbacks(h).getFirst();
+
+        h.holdKinds = Set.of();
+        var refusedRollback = h.applyHeld(rollback.correlationId());
+
+        assertThat(refusedRollback).as("control: the target moved").isInstanceOf(Settlement.Refused.class);
+        h.settle(rollback, refusedRollback);
+        h.drain();
+        ticks(h, 2);
+        assertThat(h.store.get(new DeploymentOutcomeKey(APP_ID))
+                          .map(stored -> ((DeploymentOutcomeValue) stored).status())).as("control: the next rollback commits")
+                  .isEqualTo(Option.some(DeploymentOutcomeStatus.ROLLED_BACK));
+        assertThat(judged(h)).as("the restore removes the mark").isEqualTo(Option.none());
+        assertThat(committed(h, LIST)).as("the previous blueprint's row is Published")
+                                      .isEqualTo(Option.some(published("attempt-2")));
+        assertThat(committed(h, GET_ONE)).as("the route only the failed attempt declared has no row").isEqualTo(Option.none());
+        assertThat(h.store.get(new AppBlueprintKey(APP_ID))
+                          .map(stored -> ((AppBlueprintValue) stored).declaredRoutes())).as("the committed blueprint declares the previous routes")
+                  .isEqualTo(Option.some(blueprintOf("attempt-1", LIST).declaredRoutes()));
     }
 
     /// Red when: two live versions of one base that declare LIST, 1.0.0 published by a node and 2.0.0 the upgrade, do not settle: over 3 sweeps

@@ -161,7 +161,7 @@ Promise<Unit> createUser(CreateUserRequest request);
 // UPDATE SET expansion
 @Query("UPDATE users SET :request WHERE id = :id")
 Promise<Unit> updateUser(long id, UpdateUserRequest request);
-// Expands to: UPDATE users SET name = $2, email = $3 WHERE id = $1
+// Expands to: UPDATE users SET name = $1, email = $2 WHERE id = $3
 ```
 
 ### Return Type Mapping
@@ -183,7 +183,7 @@ record has an invariant (joined with `flatMap`, so a rejected row is the method'
 build with a message naming the expected signature.
 
 **Transactions.** `PgSqlConnector.transactional(c -> ...)` hands the callback a `PgSqlConnector` bound to the
-transaction, so generated adapters compose with it directly: `UserPersistenceFactory.userPersistence(c)` inside the callback.
+transaction, so generated adapters compose with it directly: `UserPersistenceFactory.userPersistence(c)` inside the callback. Only calls made over `c` take part: an adapter built over the pool connector commits on its own, even when it is called from inside the callback. There is no ambient transaction or propagation setting.
 
 ### Query Narrowing
 
@@ -292,6 +292,72 @@ primary key leaves its columns NOT NULL; `ALTER COLUMN ... DROP NOT NULL` makes 
 `GENERATED ALWAYS AS (...) STORED` column is nullable unless it also says `NOT NULL`. A NOT NULL that comes from a domain
 is not seen: declare it on the column. `PRIMARY KEY USING INDEX` is not parsed, so a migration that uses it fails the build.
 
+**Hand-written row mappers.** `RowAccessor.getString` and `getBytes` fail on SQL `NULL`, as `getInt` does; they never
+answer `""` or an empty array for it. Read a nullable column with `getOptional(column, type)`, which the PostgreSQL async
+and JDBC connectors implement.
+
+## Value Objects in Several Columns
+
+For an amount of money use core `org.pragmatica.lang.vo.Money`. Its mapping has the columns `amount` and `currency` (the
+ISO 4217 code), so a component `price` is stored in `price_amount` and `price_currency`. Declare the amount as
+`NUMERIC(19,4)`, which holds the fraction digits of every ISO currency: PostgreSQL silently rounds an amount that has
+more fraction digits than its column. Reading fails on an amount the currency cannot hold (500.5 JPY). The `Money` below
+is a local example of how to declare such a mapping.
+
+A value object stored in several columns declares the same `valueMapping()` with a record of columns as its
+representation:
+
+```java
+public record Money(BigDecimal amount, String currency) {
+    public record Columns(BigDecimal amount, String currency) {
+        public static Columns columns(BigDecimal amount, String currency) {
+            return new Columns(amount, currency);
+        }
+    }
+
+    public static Result<Money> money(BigDecimal amount, String currency) {
+        return Result.success(new Money(amount, currency));
+    }
+
+    public static ValueMapping<Money, Columns> valueMapping() {
+        return ValueMapping.valueMapping(money -> Columns.columns(money.amount(), money.currency()),
+                                         columns -> money(columns.amount(), columns.currency()));
+    }
+}
+
+// CREATE TABLE offers (id BIGINT PRIMARY KEY, price_amount NUMERIC(19,2) NOT NULL, price_currency TEXT NOT NULL,
+//                      discount_amount NUMERIC(19,2), discount_currency TEXT);
+record Offer(long id, Money price, Option<Money> discount) {
+    static Offer offer(long id, Money price, Option<Money> discount) {
+        return new Offer(id, price, discount);
+    }
+}
+
+@Query("INSERT INTO offers VALUES(:offer)")
+Promise<Unit> add(Offer offer);
+// Expands to: INSERT INTO offers (id, price_amount, price_currency, discount_amount, discount_currency) VALUES (...)
+
+@Query("SELECT * FROM offers WHERE id = :id")
+Promise<Offer> offer(long id);
+```
+
+- **Columns record.** Like a row record it declares its type-named static factory (`columns`), which the generated code
+  calls when reading; it and the record must be accessible from the repository's package.
+- **Parts.** The components of the columns record are the parts, one column each, in order. A part is a column type, a
+  value object stored in one column, or an `Option` of either. A part that is itself stored in several columns, or is a
+  JSON document, is a compile error.
+- **Array parts.** A part may be a `byte[]` or an array of a reference column type such as `String[]`. Any other
+  primitive array (`int[]`, `long[]`) is a compile error, also for a value object that is only ever written.
+- **Names.** A component `price` with a part `amount` is the placeholder `:priceAmount` and the column `price_amount`, for
+  a record component, a `@Query` parameter and a CRUD `insert` or `save` parameter alike. `:price` itself is a compile
+  error. A query whose result is the value object itself returns unprefixed columns (`amount`, `currency`).
+- **Writing.** An empty `Option<Money>` binds `NULL` to every column. A value object whose parts are all `Option`
+  cannot be wrapped in `Option`, because empty could not be told from present with every part empty.
+- **Reading.** The value is built only by `lift`, from all its parts. A plain `Money` needs a value in every column whose
+  part is not an `Option`. An `Option<Money>` is empty when every column is `NULL`; a partly `NULL` value fails the read.
+- **Limits.** A derived query condition (`findByPrice`) cannot use one, and neither can an HTTP path or query parameter:
+  declare each part as its own parameter and build the value object in the slice.
+
 ## JSON Documents (`json` / `jsonb`)
 
 A record stored as a JSON document is encoded and decoded by a generated JSON codec: the same compile-time codec
@@ -356,7 +422,7 @@ those tables have it, or when a subquery, function or CTE in `FROM` might have i
 hides that table for the rest of the statement (and inside itself with `RECURSIVE`): its columns are unknown, so they
 are not paired.
 
-**Inferred, no marker needed.** A record or enum, or `Option` of one, without a `ValueMapping`, where the schema
+**Inferred, no marker needed.** A record, enum, `List` or `Map`, or `Option` of one, without a `ValueMapping`, where the schema
 knows the column is `json`/`jsonb`:
 - a component of a CRUD method's row record (read or written), and a CRUD condition parameter;
 - a `@Query` parameter paired with the column without a cast (a parameter cast to `json`/`jsonb` is bound as written);
@@ -404,8 +470,12 @@ An enum is written as its JSON string.
 | Parameter | The argument is bound as the document instead of being expanded into its components |
 | Record or enum declaration | The type is a document wherever it is a parameter or a record component (`Option` of it included), with no marker at the use site, and the processor emits a jOOQ converter for it (see "jOOQ" below) |
 
-- **Types.** A marked type must be a record or enum the codec generator supports. Anything else is a compile error that
-  carries the generator's reason. The escape hatch is a hand-written value-object mapping to the document text:
+- **Types.** A marked type must be a record, an enum, a `List<E>` or a `Map<String, V>`, where `E` and `V` are anything
+  the codec generator accepts as a record component. Anything else, a `Set` root included, is a compile error that
+  names the reason.
+- **Containers.** An empty list is stored as `[]`; `Option<List<E>>` maps `none()` to SQL `NULL`; reading SQL `NULL`
+  into a plain `List<E>`, or an array holding `null`, fails the read. Decoded lists, sets and maps are unmodifiable.
+  `Promise<List<T>>` on a `@Jsonb` method still means many rows, each a document `T`. The escape hatch is a hand-written value-object mapping to the document text:
   `static ValueMapping<T, JsonText> valueMapping()` on `T`, used without `@Jsonb`.
 - **Schema check.** Where the column's type is known (the sites listed under "Inferred"), a `@Jsonb` target must map to
   a `json` or `jsonb` column. Otherwise the build fails.

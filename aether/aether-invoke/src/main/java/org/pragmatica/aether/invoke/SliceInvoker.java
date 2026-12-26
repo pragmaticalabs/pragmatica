@@ -18,7 +18,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.artifact.Artifact;
-import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.endpoint.EndpointRegistry;
 import org.pragmatica.aether.http.forward.AccessibilityFilter;
 import org.pragmatica.aether.http.forward.ForwardError;
@@ -36,7 +35,6 @@ import org.pragmatica.aether.slice.SliceInvokerFacade;
 import org.pragmatica.aether.slice.SliceLoadingFailure;
 import org.pragmatica.aether.slice.topic.MessageContext;
 import org.pragmatica.aether.update.DeploymentManager;
-import org.pragmatica.aether.update.DeploymentManager.ActiveRouting;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.NodeId;
@@ -111,6 +109,11 @@ public interface SliceInvoker extends SliceInvokerFacade {
     }
 
     Result<Unit> verifyEndpointExists(Artifact artifact, MethodName method);
+    /// Fire-and-forget call of exactly `slice`: it fails when no instance of that artifact is registered. Against a
+    /// REMOTE callee it reports success once a node is chosen and the request handed to the transport. The hand-over is
+    /// not acknowledged, so the caller learns nothing about what happens next: a refused write, or a node that no longer
+    /// hosts `slice`, still reads as success and the call does not run. Use [#invokeAwaitingCompletion] to learn the
+    /// outcome.
     Promise<Unit> invoke(Artifact slice, MethodName method, Object request);
 
     /// #1723: like [#invoke(Artifact, MethodName, Object)], but resolves only when the callee has COMPLETED the call.
@@ -188,9 +191,10 @@ public interface SliceInvoker extends SliceInvokerFacade {
     Promise<Unit> stop();
     int pendingCount();
     long DEFAULT_TIMEOUT_MS = 20_000;
-    /// Default bound on NotSent re-routes of one typed [#invoke(Artifact, MethodName, Object, TypeToken)] call (#2807),
+    /// Default bound on the re-routes of one typed [#invoke(Artifact, MethodName, Object, TypeToken)] call (#2807),
     /// the default of `timeouts.invocation.max_retries`. A re-route sends to ANOTHER instance only a request the
-    /// transport provably refused to write; nothing is ever re-sent.
+    /// transport provably refused to write, or one this node picked itself for and holds no instance to run (#4049);
+    /// nothing is ever re-sent.
     int DEFAULT_MAX_RETRIES = 3;
 
     /// #275: membership-liveness narrowing for slice-to-slice endpoint selection, the same
@@ -677,7 +681,7 @@ class SliceInvokerImpl implements SliceInvoker {
     private <R> Promise<R> invokeAt(RouteAttempt<R> attempt, Endpoint endpoint) {
         return endpoint.nodeId()
                        .equals(self)
-               ? invokeLocal(attempt.slice(), attempt.method(), attempt.request(), attempt.responseType())
+               ? invokeOwnInstance(attempt)
                : this.<R> sendRequestResponse(endpoint,
                                               attempt.slice(),
                                               attempt.method(),
@@ -687,6 +691,24 @@ class SliceInvokerImpl implements SliceInvoker {
                                                                            endpoint.nodeId(),
                                                                            cause),
                                                  Promise::success));
+    }
+
+    /// #4049: this node's row can read ACTIVE while its instance is not registered (after a quorum return). The lookup comes
+    /// BEFORE the call, so a miss proves nothing ran. The cause of a failed call proves nothing: a nested local call fails
+    /// with the same one.
+    private <R> Promise<R> invokeOwnInstance(RouteAttempt<R> attempt) {
+        return invocationHandler.localSlice(attempt.slice())
+                                .fold(() -> rerouteMissing(attempt),
+                                      bridge -> invokeObserved(attempt.slice(),
+                                                               bridge,
+                                                               attempt.method(),
+                                                               attempt.request()));
+    }
+
+    private <R> Promise<R> rerouteMissing(RouteAttempt<R> attempt) {
+        return mayReroute(attempt)
+               ? reroute(attempt.refusedBy(self), self, SLICE_NOT_FOUND)
+               : SLICE_NOT_FOUND.promise();
     }
 
     /// #2807: only a request the transport provably refused to write ([ForwardError.NotSent]) goes to another instance.
@@ -712,8 +734,11 @@ class SliceInvokerImpl implements SliceInvoker {
     }
 
     private boolean isReroutable(RouteAttempt<?> attempt, Cause cause) {
-        return cause instanceof ForwardError.NotSent
-               && attempt.reroutesLeft() > 0
+        return cause instanceof ForwardError.NotSent && mayReroute(attempt);
+    }
+
+    private boolean mayReroute(RouteAttempt<?> attempt) {
+        return attempt.reroutesLeft() > 0
                && !attempt.deadline()
                           .expired()
                && !stopped.get();
@@ -924,12 +949,11 @@ class SliceInvokerImpl implements SliceInvoker {
     public <R> Promise<R> invokeLocal(Artifact slice, MethodName method, Object request, TypeToken<R> responseType) {
         return invocationHandler.localSlice(slice)
                                 .async(SLICE_NOT_FOUND)
-                                .flatMap(bridge -> ObservabilityCells.around(bridge,
-                                                                             method.name(),
-                                                                             () -> invokeViaBridge(slice,
-                                                                                                   bridge,
-                                                                                                   method,
-                                                                                                   request)));
+                                .flatMap(bridge -> invokeObserved(slice, bridge, method, request));
+    }
+
+    private <R> Promise<R> invokeObserved(Artifact slice, SliceBridge bridge, MethodName method, Object request) {
+        return ObservabilityCells.around(bridge, method.name(), () -> invokeViaBridge(slice, bridge, method, request));
     }
 
     /// Same local resolution as [#invokeLocal] and the same observability wrapping; no network path.
@@ -1169,25 +1193,12 @@ class SliceInvokerImpl implements SliceInvoker {
         log.error("[requestId={}] Failed to deserialize response [{}]: {}", requestId, correlationId, cause.message());
     }
 
+    /// The only candidates are the endpoints registered for exactly `slice`: the request names that artifact and is
+    /// encoded for it, and the receiving node looks it up exactly. A rollout does not move an internal call to another
+    /// version (#3919).
     private Promise<Endpoint> selectEndpoint(Artifact slice, MethodName method, Set<NodeId> refusedNodes) {
-        var artifactBase = ArtifactBase.artifactBase(slice.groupId(), slice.artifactId());
         // #275: an endpoint on a node membership no longer counts reachable is skipped even while its
-        // KV row is still registered. Each arm narrows over the candidate set it will actually draw
-        // from: the weighted pick spans every version of the base, the plain round-robin only `slice`.
-        return deploymentManager.activeRouting(artifactBase)
-                                .map(routing -> selectEndpointWithWeightedRouting(slice,
-                                                                                  artifactBase,
-                                                                                  method,
-                                                                                  routing,
-                                                                                  excludedNodesForBase(artifactBase,
-                                                                                                       method,
-                                                                                                       refusedNodes)))
-                                .or(() -> selectEndpointWithoutRouting(slice, method, refusedNodes));
-    }
-
-    private Promise<Endpoint> selectEndpointWithoutRouting(Artifact slice,
-                                                           MethodName method,
-                                                           Set<NodeId> refusedNodes) {
+        // KV row is still registered.
         var excluded = excludedNodes(slice, method, refusedNodes);
 
         if (excluded.isEmpty()) {
@@ -1231,12 +1242,6 @@ class SliceInvokerImpl implements SliceInvoker {
         return inaccessibleAmong(endpointRegistry.findEndpoints(slice, method));
     }
 
-    /// The same narrowing over EVERY version of the base. The weighted-routing pick draws from
-    /// `findEndpointsForBase`, so this is the only scope that can name every node it may return.
-    private Set<NodeId> inaccessibleNodesForBase(ArtifactBase artifactBase, MethodName method) {
-        return inaccessibleAmong(endpointRegistry.findEndpointsForBase(artifactBase, method));
-    }
-
     private Set<NodeId> inaccessibleAmong(List<Endpoint> endpoints) {
         var candidates = endpoints.stream().map(Endpoint::nodeId).distinct().toList();
         var accessible = Set.copyOf(accessibilityFilter.keepOnlyAccessible(candidates));
@@ -1250,10 +1255,6 @@ class SliceInvokerImpl implements SliceInvoker {
         return union(failedNodes, inaccessibleNodes(slice, method));
     }
 
-    private Set<NodeId> excludedNodesForBase(ArtifactBase artifactBase, MethodName method, Set<NodeId> failedNodes) {
-        return union(failedNodes, inaccessibleNodesForBase(artifactBase, method));
-    }
-
     private static Set<NodeId> union(Set<NodeId> failedNodes, Set<NodeId> inaccessible) {
         if (inaccessible.isEmpty()) {
             return failedNodes;
@@ -1264,26 +1265,6 @@ class SliceInvokerImpl implements SliceInvoker {
         excluded.addAll(inaccessible);
 
         return excluded;
-    }
-
-    private Promise<Endpoint> selectEndpointWithWeightedRouting(Artifact slice,
-                                                                ArtifactBase artifactBase,
-                                                                MethodName method,
-                                                                ActiveRouting routing,
-                                                                Set<NodeId> exclude) {
-        if (log.isDebugEnabled()) {
-            log.debug("[requestId={}] Using weighted routing for {} during active deployment",
-                      InvocationContext.getOrGenerateRequestId(),
-                      slice);
-        }
-
-        return endpointRegistry.selectEndpointWithRouting(artifactBase,
-                                                          method,
-                                                          routing.routing(),
-                                                          routing.oldVersion(),
-                                                          routing.newVersion(),
-                                                          exclude)
-                               .async(NO_ENDPOINT_FOUND);
     }
 
     @Override

@@ -172,7 +172,7 @@ mutation keys and attempts to mutate `LeaderKey` are rejected. No notification i
 on refusal. Accepted transactions install every value before routing notifications.
 
 The result is `TransactionResult(transactionId, accepted)`. Submitters select their own ID
-from a merged batch response. They must not infer success from an unqualified successful
+and match their result by it. They must not infer success from an unqualified successful
 consensus promise. A single write also uses a caller-correlated `LeaderTransaction` containing one mutation.
 
 Ordinary Put/Remove cannot modify leader-authorized records. An authorized transaction may
@@ -288,6 +288,6 @@ A trusted provisioning reservation must record immutable intended role before pr
 
 After assignment, metadata projection may make a worker READY while its community is still FORMING and has no governor. The active core leader can therefore obtain direct READY candidate proof and grant initial governor authority without a circular dependency on governor reports.
 
-Local worker election remains a nomination mechanism. It is not responsible for recovering an incumbent that remains alive inside the community while losing its core uplink. The core leader independently tracks current-term report freshness. After one full configured community-absence window without a validated report (including a fresh grace period after leader or term change), it probes alternative assigned candidates in a bounded rotation. Only fresh direct READY proof and a known network address permit a core-initiated grant. The existing atomic leader/prior-authority/community/directive guards commit a strictly newer term. Rejected or ambiguous grants are retried by rereading committed state. No worker request is synthesized, and no worker is declared dead or released from its capacity reservation by this process.
+Local worker election remains a nomination mechanism. It is not responsible for recovering an incumbent that remains alive inside the community while losing its core uplink. The core leader independently tracks current-term report freshness. After one full configured community-absence window in which no current report shows the governor itself READY (including a fresh grace period after leader or term change), it probes alternative assigned candidates in a bounded rotation. Only fresh direct READY proof and a known network address permit a core-initiated grant. The existing atomic leader/prior-authority/community/directive guards commit a strictly newer term. Rejected or ambiguous grants are retried by rereading committed state. No worker request is synthesized, and no worker is declared dead or released from its capacity reservation by this process. A report stays current for one community-absence window, so a governor that falls silent is replaced after about two windows; `hierarchical-cluster-contract-spec.md` section 8 lists each case with its time. A nomination never replaces a governor that is still in the roster.
 
 Community viability counts explicit assigned identities with fresh positive liveness evidence. Persisted member counts, incomplete rosters and old-term reports cannot keep an unreachable community ACTIVE. Report expiry changes availability, not ownership or instance existence.

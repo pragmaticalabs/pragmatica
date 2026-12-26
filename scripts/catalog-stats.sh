@@ -69,6 +69,9 @@ generate() {
         next
     }
 
+    # --- section/status coherence (#955): the heading "Planned Features" asserts a status ---
+    /^## / { section = $0; if ($0 == "## Planned Features") plannedHeading = 1 }
+
     # --- a feature row: pipe, an id of digits optionally followed by letters, pipe ---
     /^\|[ \t]*[0-9]+[a-zA-Z]*[ \t]*\|/ {
         nf = split($0, cell, "|")
@@ -84,6 +87,7 @@ generate() {
         rowId[nRow] = id
         rowName[nRow] = nm
         rowLine[nRow] = NR
+        rowSection[nRow] = section
     }
 
     END {
@@ -105,8 +109,16 @@ generate() {
                 fail = 1
                 continue
             }
+            if (rowSection[i] == "## Planned Features" && rowStatus[i] != "Planned") {
+                print "catalog-stats: row " rowId[i] " (line " rowLine[i] ") reads \"" rowStatus[i] "\" but sits under \"## Planned Features\"; move it to the section of its subject" > "/dev/stderr"
+                fail = 1
+            }
             count[rowStatus[i]]++
             categorised++
+        }
+        if (!plannedHeading) {
+            print "catalog-stats: heading \"## Planned Features\" not found; the section/status check has nothing to judge" > "/dev/stderr"
+            fail = 1
         }
         if (fail) { exit 1 }
         if (categorised != nRow) {

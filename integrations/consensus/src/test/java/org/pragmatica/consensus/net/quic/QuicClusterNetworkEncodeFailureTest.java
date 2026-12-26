@@ -16,6 +16,7 @@
 
 package org.pragmatica.consensus.net.quic;
 
+import java.util.stream.Stream;
 import org.pragmatica.net.tcp.TlsConfig;
 import java.net.SocketAddress;
 import java.time.Duration;
@@ -48,6 +49,7 @@ import org.pragmatica.net.tcp.NodeAddress;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
 
+import org.pragmatica.testing.PollUntil;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -69,6 +71,13 @@ import static org.mockito.Mockito.verify;
 /// pair evidence rather than two independent assertions.
 @Timeout(30)
 class QuicClusterNetworkEncodeFailureTest {
+
+    /// The peers this file talks to, listed in the stub topology so that they are core members, as in a formed cluster:
+    /// a node outside `topology()` is not core, and broadcast, absent-peer dispatch and inbound readmission skip it.
+    private static final List<NodeId> PEERS = Stream.of("orphaned-codec-peer", "registered-codec-peer", "idle-kick-peer", "sup-peer", "accounting-peer",
+                                                        "keyed-peer", "fallback-peer", "empty-encode-peer")
+            .map(NodeId::new)
+            .toList();
 
     /// A wired message whose type is in NO codec registry — the orphaned-codec shape. Rides CONTROL so
     /// it takes the same lane the registered arming message does.
@@ -160,7 +169,8 @@ class QuicClusterNetworkEncodeFailureTest {
             lenient().when(dataStream.parent()).thenReturn(channel);
             connection.registerStream(StreamType.FORWARD, dataStream);
             network.writeIfWritableForTest(dataStream, new byte[] {1, 2, 3}, peerId, StreamType.FORWARD);
-            Thread.sleep(200);
+            PollUntil.pollUntil(connection::activityKicksSent, sent -> sent > 0, Duration.ofSeconds(5))
+                     .assertMet("a data-lane write sends a kick");
 
             assertThat(connection.activityKicksSent()).as("control: a data-lane write opens it").isPositive();
         } finally {
@@ -389,7 +399,7 @@ class QuicClusterNetworkEncodeFailureTest {
             @Override public TimeSpan helloTimeout() {return TimeSpan.timeSpan(5).seconds();}
             @Override public Option<TlsConfig> tls() {return Option.empty();}
             @Override public Option<NodeState> getState(NodeId id) {return Option.empty();}
-            @Override public List<NodeId> topology() {return List.of(self.id());}
+            @Override public List<NodeId> topology() {return Stream.concat(Stream.of(self.id()), PEERS.stream()).distinct().toList();}
             @Override public void reconcile(NetworkServiceMessage.ConnectedNodesList connectedNodesList) {}
             @Override public void handleDiscoverNodes(NetworkMessage.DiscoverNodes discoverNodes) {}
             @Override public void handleDiscoveredNodes(NetworkMessage.DiscoveredNodes discoveredNodes) {}

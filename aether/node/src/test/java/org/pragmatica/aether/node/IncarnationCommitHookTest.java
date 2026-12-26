@@ -25,7 +25,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /// #2654: the incarnation-commit hook re-drives the bootstrap module through [BootstrapModule#onIncarnationCommitted],
-/// which re-opens its attempt budget, so the core record minted provisionally while the life's incarnation read
+/// which clears its count of provisional mints, so the core record minted provisionally while the life's incarnation read
 /// `ClusterIncarnation.NONE` is rewritten under the committed one. On a fresh cluster the restore decision commits before
 /// genesis, so this hook is the re-drive that rewrites it.
 class IncarnationCommitHookTest {
@@ -97,7 +97,6 @@ class IncarnationCommitHookTest {
     /// their inputs without calling them, and no other key is put here.
     private ClusterBootstrapAssembly.BootstrapRoutingInputs routingInputs(AetherNode.EpochSources epochSources) {
         return new ClusterBootstrapAssembly.BootstrapRoutingInputs(null,
-                                                                   null,
                                                                    null,
                                                                    null,
                                                                    null,

@@ -58,14 +58,10 @@ instances = 3
 [[slices]]
 artifact = "org.example:commerce-payment-service:1.0.0"
 instances = 3
-timeout_ms = 30000
-load_balancing = "round_robin"
 
 [[slices]]
 artifact = "org.example:commerce-order-service:1.0.0"
 instances = 3
-memory_mb = 512
-affinity_key = "customerId"
 ```
 
 ### Slice Configuration
@@ -87,10 +83,8 @@ affinity_key = "customerId"
 |----------|------|---------|-------------|
 | `instances` | int | `3` | Number of slice instances. At least 3; fewer is refused when the blueprint is parsed (#1495), so one drain or node failure leaves a slice at two or more instances `[mechanism: placement puts at most one instance of a slice on a node]`. The floor also holds at runtime: `aether scale` refuses fewer than 3, and the autoscaler never scales a slice below 3 |
 | `minAvailable` | int | `ceil(instances/2)` | Fewest ACTIVE instances a scale-down or an automatic drain may leave. At least 2 and at most `instances`; fewer is refused when the blueprint is parsed (#1495) |
-| `timeout_ms` | int | - | Request timeout in milliseconds |
-| `memory_mb` | int | - | Memory allocation per instance |
-| `load_balancing` | string | - | Load balancing strategy (`round_robin`, `least_connections`) |
-| `affinity_key` | string | - | Request field for sticky routing |
+
+A `[[slices]]` entry carries `artifact`, `instances`, `minAvailable` and `maxInstances`; any other name is refused.
 
 If a slice config file is missing, default values are used (logged as info message).
 
@@ -105,7 +99,6 @@ How far each operation can take a running slice down (#1495):
 | Forced operator drain or shutdown (`--override-floor`, `?force=true`) | **none** for the slice floor; the core disruption budget still applies | admitted, and the breach is reported as an operator warning `slice-floor-breached-by-force` naming each slice, never silent |
 | `aether cluster destroy` | **none**, by definition: it drains and shuts down every node without undeploying | passes `force` on every drain and shutdown it sends, so each node's breach raises the warning |
 | Automatic rollback (#1573) | 3 when it has to create the slice target; otherwise the existing count | a missing target is written at `SliceSpec.MIN_INSTANCES` |
-| A/B test (#1721) | 3: the variant is written onto the slice's own target at `SliceSpec.MIN_INSTANCES`; the conclusion writes `max(minAvailable, 3)` | `AbTestManager.VARIANT_INSTANCES` |
 
 ### Topological Ordering
 
@@ -127,6 +120,20 @@ mvn jbct:generate-blueprint -Djbct.blueprint.id="my-system:prod:2.0.0"
 ```bash
 mvn jbct:generate-blueprint -Djbct.blueprint.output=deploy/my-blueprint.toml
 ```
+
+### Deployment and Security Settings
+
+Write `[deployment]` and `[security.overrides]` in `src/main/blueprint/additions.toml`; the plugin copies the file into the generated `blueprint.toml`:
+
+```toml
+[deployment]
+schema_required = false
+
+[security.overrides]
+"GET /api/orders/*" = "role:admin"
+```
+
+The build checks form and section names, publishing checks the values. `id`, `version` and `slices` are generated and fail the build, as does a section a blueprint does not have or a quoted top-level key containing a dot (`"security.overrides" = ...`). `-Djbct.blueprint.additions=<file>` names another file.
 
 ## Blueprint Assembly from External Slices
 
@@ -637,7 +644,7 @@ All Aether deployments use ALL_OR_NOTHING atomicity by default. This means:
 
 - **All slices in a blueprint deploy together** — if any slice fails to load, the entire deployment rolls back
 - **No partial deployments** — you never end up with some slices running and others failed
-- **Automatic rollback** — on failure, previously running slices are restored to their prior state
+- **Automatic rollback** — on failure, the recorded previous version is loaded again. The slices being replaced have been stopped by then: a plain publish does not keep them serving while the new version loads (see [What a plain publish does to traffic](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic))
 
 This is enforced at the blueprint level. Individual slice deployments inherit the same behavior.
 
@@ -647,7 +654,7 @@ When a blueprint deployment fails:
 
 1. The failing slice reports a `SliceLoadingFailure` cause
 2. The Cluster Deployment Manager (CDM) detects the failure
-3. All slices in the blueprint are rolled back to their previous versions
+3. The blueprint is rolled back to its recorded previous version, and the slices stopped by the publish are loaded again. With [no recorded previous version](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic), the new blueprint is removed and the replaced versions are not loaded again
 4. The failure cause is propagated through the KV store
 5. The CLI/API returns the specific error with deployment context
 

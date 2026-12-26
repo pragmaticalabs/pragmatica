@@ -38,13 +38,12 @@ import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
 /// has run. The first test reads the outcome and was flaky under load (the reaction sometimes lost the race);
 /// the second forces the interleaving: the executor is held by a latch until `stop()` has returned its promise, so the
 /// reaction runs strictly after the synchronous part of `stop()` - red at the pre-fix tip (the quiesced router drops it,
-/// `deploymentManager` and `abTestManager` stay active), green when the quiesce and the promise wait for it; it also reads the
+/// `deploymentManager` stays active), green when the quiesce and the promise wait for it; it also reads the
 /// promise `stop()` returned as still unresolved while the reaction is held. The third holds the executor past the stop's
 /// bound on that wait (`LEADER_DEACTIVATION_BOUND`): `stop()` must resolve anyway.
 ///
 /// Mutation record (both red, three runs each): swapping `router.route(passive)` and `router.quiesce()` in
-/// `AetherNode.stop`, and making `DelegateRouter.route` asynchronous, each leave `deploymentManager` and
-/// `abTestManager` active after `stop()`.
+/// `AetherNode.stop`, and making `DelegateRouter.route` asynchronous, each leave `deploymentManager` active after `stop()`.
 @PortBudget
 class EmberStopDeactivatesLeaderTogglesTest {
     private static final int CLUSTER_SIZE = 3;
@@ -205,7 +204,6 @@ class EmberStopDeactivatesLeaderTogglesTest {
 
         states.put("controlLoop", node.controlLoop().isActive());
         states.put("deploymentManager", node.deploymentManager().isActive());
-        states.put("abTestManager", node.abTestManager().isActive());
         states.put("rollbackManager", node.rollbackManager().isActive());
         return states;
     }

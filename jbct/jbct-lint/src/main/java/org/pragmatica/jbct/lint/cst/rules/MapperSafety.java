@@ -4,6 +4,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
 
 
@@ -101,29 +102,14 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// Receivers whose `next` throws on exhaustion: `Iterator`, `ListIterator` and the three `PrimitiveIterator` nestings, whose
     /// simple names (`PrimitiveIterator.OfInt::next` reads as `OfInt`) are what the reference match sees.
     Set<String> ITERATOR_RECEIVERS = Set.of("Iterator", "ListIterator", "OfInt", "OfLong", "OfDouble");
-
-    /// Java single-line and text-block string literals — masked before op-scanning so a partial-op
-    /// pattern never matches inside a literal, and so a string argument (`get("key")`) is never
-    /// seen as empty / integer parens.
-    ///
-    /// The bulk alternatives are possessive (`++`) for stack safety (#540). The JDK compiles a
-    /// quantified group containing alternation to `Loop`/`Branch`/`GroupHead`/`GroupTail` nodes
-    /// whose `Loop.match` **recurses once per iteration**; with a plain `[^"\\]` each iteration
-    /// consumes one character, so stack depth grew linearly with literal length and a 7481-char
-    /// text block overflowed the default stack. Possessive matching makes one iteration consume a
-    /// maximal RUN of ordinary characters, so depth tracks the number of `"` / `\` occurrences
-    /// instead. It matches exactly the same language: every closing delimiter begins with `"`, and
-    /// the sibling alternatives require `"` or `\` — all excluded from the possessive class — so
-    /// stopping mid-run can never yield a match the greedy form would have found.
-    Pattern STRING_LITERAL = Pattern.compile("\"\"\"(?:[^\"\\\\]++|\\\\.|\"(?!\"\"))*\"\"\"|\"(?:[^\"\\\\\\n]++|\\\\.)*\"");
-
+    String TEXT_DELIMITER = "\"\"\"";
+    /// The characters a comment, a string literal, a text block or a char literal starts with.
+    String TOKEN_OPENERS = "\"'/";
+    /// The fill that leaves a comment or literal as it is.
+    char KEEP = 0;
     /// Line (`//`) and block (`/* */`) comments — blanked before scanning so a marker or guard
     /// mentioned only in a comment is never mistaken for code.
     Pattern COMMENT = Pattern.compile("//[^\\n]*|/\\*.*?\\*/", Pattern.DOTALL);
-
-    /// A string literal or a comment, whichever starts first: lets one scan tell the two apart.
-    Pattern STRING_OR_COMMENT = Pattern.compile(STRING_LITERAL.pattern() + "|" + COMMENT.pattern(),
-                                                Pattern.DOTALL);
 
     /// True when the given code fragment contains a partial operation.
     ///
@@ -255,18 +241,22 @@ public sealed interface MapperSafety permits MapperSafety.unused {
         return Character.isLetterOrDigit(c) || c == '_' || c == '$';
     }
 
+    // Every masking function here except `collapseLiterals` returns a text of the same length as its input, blanked char by
+    // char: callers apply offsets of one text to the other. A regex `replaceAll` counts code points, so it would shorten a
+    // surrogate pair to one char.
     /// String- and comment-blanked view of `code`: every literal and comment character becomes a
     /// space (newlines preserved) so scans see only executable code and offsets/lines still align.
-    /// Strings are blanked first so a `//` or `/* */` inside a literal is not treated as a comment.
+    /// Strings and comments are found in one left-to-right pass, so a `//` or `/* */` inside a literal is not treated as a
+    /// comment and a quote inside a comment opens no literal.
     static String blankNonCode(String code) {
-        return blankComments(blankStrings(code));
+        return mask(code, ' ', ' ');
     }
 
     /// Like [#blankNonCode] but string literals are filled with `#` (a non-space, non-numeric
     /// placeholder) instead of spaces, so op-argument shapes see a string as a present-but-opaque
     /// argument rather than empty parens.
     static String maskForOps(String code) {
-        return blankComments(fillMatches(code, STRING_LITERAL.matcher(code), '#'));
+        return mask(code, '#', ' ');
     }
 
     /// Comment-only view of `code`: everything except comment text becomes a space (newlines preserved). Strings and comments
@@ -274,47 +264,213 @@ public sealed interface MapperSafety permits MapperSafety.unused {
     /// is not found, and a quote inside a comment (`// "FER": degrade`) stays part of that comment.
     static String commentsOnly(String code) {
         var sb = new StringBuilder(code);
-        var tokens = STRING_OR_COMMENT.matcher(code);
 
-        for (var i = 0; i < sb.length(); i++) {
-            if (sb.charAt(i) != '\n' && sb.charAt(i) != '\r') {
-                sb.setCharAt(i, ' ');
-            }
-        }
+        fillRange(sb, 0, code.length(), ' ');
+        var comments = COMMENT.matcher(code);
+        var at = 0;
 
-        while (tokens.find()) {
-            if (tokens.group().startsWith("//") || tokens.group().startsWith("/*")) {
-                sb.replace(tokens.start(), tokens.end(), tokens.group());
+        while (at < code.length()) {
+            var comment = commentMatchEnd(comments, at, code.length());
+
+            if (comment > at + 1) {
+                sb.replace(at, comment, code.substring(at, comment));
+                at = comment;
+            } else {
+                at = Math.max(at + 1, literalEnd(code, at));
             }
         }
 
         return sb.toString();
     }
 
-    /// Replaces every string-literal character with a space (newlines preserved).
+    /// Every literal collapsed to an empty one with the same delimiter, so that a pattern never matches inside it.
+    static String collapseLiterals(String code) {
+        var sb = new StringBuilder(code.length());
+        var comments = COMMENT.matcher(code);
+        var copied = 0;
+        var at = nextOf(TOKEN_OPENERS, code, 0);
+
+        while (at < code.length()) {
+            var end = tokenEnd(code, comments, at);
+
+            if (end > at + 1 && code.charAt(at) != '/') {
+                sb.append(code, copied, at).append(emptyLiteral(code, at, end));
+                copied = end;
+            }
+
+            at = nextOf(TOKEN_OPENERS, code, end);
+        }
+
+        return sb.append(code.substring(copied))
+                 .toString();
+    }
+
+    private static String emptyLiteral(String code, int at, int end) {
+        var delimiter = delimiterOf(code, at, end);
+
+        return delimiter + delimiter;
+    }
+
+    /// The delimiter of the literal spanning `at` to `end`.
+    private static String delimiterOf(String code, int at, int end) {
+        return code.startsWith(TEXT_DELIMITER, at) && end - at >= 2 * TEXT_DELIMITER.length()
+               ? TEXT_DELIMITER
+               : code.substring(at, at + 1);
+    }
+
+    /// The first position from `from` on where one of `openers` stands, or the length of `code`.
+    private static int nextOf(String openers, String code, int from) {
+        var at = from;
+
+        while (at < code.length() && openers.indexOf(code.charAt(at)) < 0) {
+            at++;
+        }
+
+        return at;
+    }
+
+    private static int literalMatchEnd(String code, int at) {
+        return Math.max(at + 1, literalEnd(code, at));
+    }
+
+    private static int commentMatchEnd(Matcher comments, int at, int length) {
+        return comments.region(at, length)
+                       .lookingAt()
+               ? comments.end()
+               : at + 1;
+    }
+
+    /// Content of the string literal or text block `code` starts with, or empty when it starts with none.
+    static String leadingStringLiteral(String code) {
+        var end = code.startsWith("\"")
+                  ? literalEnd(code, 0)
+                  : -1;
+
+        return end < 0
+               ? ""
+               : contentOf(code, end);
+    }
+
+    private static String contentOf(String code, int end) {
+        var delimiter = delimiterOf(code, 0, end).length();
+
+        return code.substring(delimiter, end - delimiter);
+    }
+
+    /// End (exclusive) of the Java string literal, text block or char literal that starts at `at`, or -1 when none does: the
+    /// one place that decides where a literal ends. A plain scan: the regex it replaces recursed once per escape and
+    /// overflowed the stack on a long literal (#4392). A backslash escapes the character after it; a line end only in a
+    /// text block.
+    private static int literalEnd(String code, int at) {
+        if (code.charAt(at) == '\'') {
+            return charLiteralEnd(code, at + 1);
+        }
+
+        if (code.charAt(at) != '"') {
+            return -1;
+        }
+
+        var block = code.startsWith(TEXT_DELIMITER, at)
+                    ? textBlockEnd(code, at + 3)
+                    : -1;
+
+        return block >= 0
+               ? block
+               : lineLiteralEnd(code, at + 1, '"');
+    }
+
+    /// One character or one escape: an apostrophe in a comment (`don't`) opens no literal.
+    private static int charLiteralEnd(String code, int from) {
+        if (code.startsWith("\\", from)) {
+            return lineLiteralEnd(code, from, '\'');
+        }
+
+        return code.startsWith("'", from + 1) && "'\n".indexOf(code.charAt(from)) < 0
+               ? from + 2
+               : -1;
+    }
+
+    private static int textBlockEnd(String code, int from) {
+        var i = from;
+
+        while (i < code.length()) {
+            if (code.startsWith(TEXT_DELIMITER, i)) {
+                return i + 3;
+            }
+
+            i += code.charAt(i) == '\\'
+                 ? 2
+                 : 1;
+        }
+
+        return -1;
+    }
+
+    private static int lineLiteralEnd(String code, int from, char delimiter) {
+        var i = from;
+
+        while (i < code.length() && code.charAt(i) != '\n') {
+            if (code.charAt(i) == delimiter) {
+                return i + 1;
+            }
+
+            i += code.charAt(i) == '\\' && !code.startsWith("\n", i + 1)
+                 ? 2
+                 : 1;
+        }
+
+        return -1;
+    }
+
+    /// Replaces every character of a string literal, text block or char literal with a space (newlines preserved).
     static String blankStrings(String code) {
-        return fillMatches(code, STRING_LITERAL.matcher(code), ' ');
+        return mask(code, ' ', KEEP);
     }
 
     /// Replaces every comment character with a space (newlines preserved).
     static String blankComments(String code) {
-        return fillMatches(code, COMMENT.matcher(code), ' ');
+        return mask(code, KEEP, ' ');
     }
 
-    private static String fillMatches(String code, Matcher matcher, char fill) {
+    /// The one pass behind every mask: at each opener the comment or literal that starts first owns what follows it, and is
+    /// filled with its own fill or left as it is ([#KEEP]). Tries only where one of [#TOKEN_OPENERS] stands (#4336).
+    private static String mask(String code, char literalFill, char commentFill) {
         var sb = new StringBuilder(code);
+        var comments = COMMENT.matcher(code);
+        var at = nextOf(TOKEN_OPENERS, code, 0);
 
-        while (matcher.find()) {
-            for (var i = matcher.start(); i < matcher.end(); i++) {
-                var c = sb.charAt(i);
+        while (at < code.length()) {
+            var end = tokenEnd(code, comments, at);
+            var fill = code.charAt(at) == '/'
+                       ? commentFill
+                       : literalFill;
 
-                if (c != '\n' && c != '\r') {
-                    sb.setCharAt(i, fill);
-                }
+            if (end > at + 1 && fill != KEEP) {
+                fillRange(sb, at, end, fill);
             }
+
+            at = nextOf(TOKEN_OPENERS, code, end);
         }
 
         return sb.toString();
+    }
+
+    /// End of the comment or literal at `at`; one position past `at` when none starts there.
+    private static int tokenEnd(String code, Matcher comments, int at) {
+        return code.charAt(at) == '/'
+               ? commentMatchEnd(comments, at, code.length())
+               : literalMatchEnd(code, at);
+    }
+
+    @Contract
+    private static void fillRange(StringBuilder sb, int start, int end, char fill) {
+        for (var i = start; i < end; i++) {
+            var c = sb.charAt(i);
+
+            if (c != '\n' && c != '\r') {
+                sb.setCharAt(i, fill);
+            }
+        }
     }
 
     /// Number of line breaks in `code` before offset `end` — added to a node's start line to

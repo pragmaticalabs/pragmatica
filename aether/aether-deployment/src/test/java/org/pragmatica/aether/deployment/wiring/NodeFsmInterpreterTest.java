@@ -480,20 +480,23 @@ class NodeFsmInterpreterTest {
 
     @Nested
     class Writes {
-        /// W-07: the Submits of one step leave in one `apply`.
+        /// W-07 as amended by #4333: a retry repeats one Submit, so each Submit of a step is a submission of its own.
         @Test
-        void theSubmitsOfOneStep_leaveInOneApply() {
+        void theSubmitsOfOneStep_leaveInOneApplyEach_underTheirOwnSubmissionIds() {
             try (var rig = new NodeRig()) {
                 rig.localOps.held.add(LocalStep.LOAD);
                 rig.permit(ORDERS).permit(BILLING).goal(ORDERS, SliceGoal.LOADED).goal(BILLING, SliceGoal.LOADED).enter();
 
-                rig.awaitThat(() -> !rig.cluster.applied.isEmpty());
+                rig.awaitThat(() -> !rig.cluster.submissions.isEmpty());
+                rig.settle();
 
-                assertThat(rig.cluster.applied.getFirst())
-                    .as("MT-07: one apply per Submit would make this a single command")
+                assertThat(rig.cluster.submissions)
+                    .as("one apply per loading row")
                     .hasSize(2)
-                    .allSatisfy(command -> assertThat(command).isInstanceOf(KVCommand.Put.class));
-                assertThat(rig.cluster.applied.size()).as("both loading rows travelled together").isEqualTo(1);
+                    .allSatisfy(submission -> assertThat(submission.commands()).singleElement().isInstanceOf(KVCommand.Put.class));
+                assertThat(rig.cluster.submissions.stream().map(StubCluster.Submission::id).distinct())
+                    .as("two decisions, two ids")
+                    .hasSize(2);
                 rig.localOps.release(LocalStep.LOAD);
             }
         }
@@ -966,6 +969,83 @@ class NodeFsmInterpreterTest {
             held.succeed(rig.applier.commit(heldCommands));
         }
 
+        /// What the slice runtime holds for one slice. The second `PUBLISH_ROUTES` (the first reactivation's) and the first `UNPUBLISH` (its
+        /// compensation) end when the test says so; an op takes effect when it ends.
+        private static final class HeldRuntime {
+            final Promise<LocalOutcome> publishGate = Promise.promise();
+            final Promise<LocalOutcome> unpublishGate = Promise.promise();
+            final List<LocalStep> started = new CopyOnWriteArrayList<>();
+            volatile boolean bridge;
+            volatile boolean routes;
+
+            Promise<LocalOutcome> run(LocalStep step) {
+                started.add(step);
+
+                return gateOf(step).map(outcome -> applied(step, outcome));
+            }
+
+            private Promise<LocalOutcome> gateOf(LocalStep step) {
+                return step == LocalStep.PUBLISH_ROUTES && startedOf(step) == 2
+                       ? publishGate
+                       : step == LocalStep.UNPUBLISH && startedOf(step) == 1
+                         ? unpublishGate
+                         : Promise.success(LocalOutcome.done());
+            }
+
+            private LocalOutcome applied(LocalStep step, LocalOutcome outcome) {
+                switch (step) {
+                    case REGISTER_BRIDGE -> bridge = true;
+                    case PUBLISH_ROUTES -> routes = true;
+                    case SUSPEND, UNPUBLISH -> {
+                        bridge = false;
+                        routes = false;
+                    }
+                    default -> {}
+                }
+
+                return outcome;
+            }
+
+            long startedOf(LocalStep step) {
+                return started.stream().filter(s -> s == step).count();
+            }
+        }
+
+        /// #4049: quorum goes again while the reactivation publishes its routes, and that publish and its compensating unpublish both end only
+        /// after quorum is back. The new reactivation runs behind them in the artifact's lane, so what they leave behind is replaced.
+        @Test
+        void theLateEndOfAnAbandonedReactivation_doesNotUndoTheNewOne() {
+            var runtime = new HeldRuntime();
+            var executor = LocalOpExecutor.localOpExecutor(op -> runtime.run(op.step()),
+                                                           new ManualTimerService(),
+                                                           NodeFsmTimings.nodeFsmTimings(),
+                                                           LocalOpExecutor.Counter.NONE);
+
+            try (var rig = new NodeRig(NodeFsmTimings.nodeFsmTimings(), true, executor)) {
+                rig.permit(ORDERS).goal(ORDERS, SliceGoal.ACTIVE).enter();
+                rig.awaitState(ORDERS, SliceObservedState.ACTIVE);
+                rig.settle();
+                rig.loaded = Set.of(ORDERS);
+
+                rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared());
+                rig.enter();
+                rig.awaitThat(() -> runtime.startedOf(LocalStep.PUBLISH_ROUTES) == 2);
+                rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared());
+                rig.enter();
+                rig.settle();
+
+                runtime.publishGate.succeed(LocalOutcome.done());
+                rig.awaitThat(() -> runtime.startedOf(LocalStep.UNPUBLISH) == 1);
+                runtime.unpublishGate.succeed(LocalOutcome.done());
+
+                rig.awaitThat(() -> runtime.startedOf(LocalStep.PUBLISH_ROUTES) == 3);
+                rig.settle();
+                assertThat(runtime.bridge).as("the bridge is registered: %s", runtime.started).isTrue();
+                assertThat(runtime.routes).as("the routes are published: %s", runtime.started).isTrue();
+                assertThat(rig.stateOf(ORDERS).or(SliceObservedState.UNKNOWN)).isEqualTo(SliceObservedState.ACTIVE);
+            }
+        }
+
         /// The write is held by the engine across a quorum loss and a re-entry, then commits. Its settlement carries the incarnation that submitted
         /// it, so the new incarnation drops it; the committed row reaches the new incarnation as an ordinary own `ObservedPut` (design 4.6).
         @Test
@@ -1034,6 +1114,30 @@ class NodeFsmInterpreterTest {
                 .as("no consumer thread is left")
                 .isZero();
             assertThat(rig.interpreter.deliver(new NodeFsmInput.QuorumDisappeared())).as("a late input is refused, not queued").isFalse();
+        }
+
+        /// An input queued ahead of the `Close` marker is still stepped, and what it emits does not leave: the store belongs to the next process.
+        @Test
+        void anInputStepped_afterCloseWasRequested_submitsNothing() throws InterruptedException {
+            var rig = new NodeRig();
+            var gate = new CountDownLatch(1);
+
+            rig.enter();
+            var parked = rig.countOf("ConfigChanged");
+            rig.gate = gate;
+            rig.interpreter.deliver(new NodeFsmInput.ConfigChanged("hold"));
+            rig.awaitThat(() -> rig.countOf("ConfigChanged") > parked);
+            var applies = rig.cluster.applied.size();
+            var goals = rig.countOf("DesiredPut");
+
+            rig.permit(ORDERS).goal(ORDERS, SliceGoal.LOADED);
+            var closing = Thread.ofVirtual().start(rig::close);
+            rig.awaitThat(rig.interpreter::closeRequested);
+            gate.countDown();
+            closing.join();
+
+            assertThat(rig.countOf("DesiredPut")).as("the queued goal was stepped").isEqualTo(goals + 1);
+            assertThat(rig.cluster.applied).as("nothing left after the close was requested").hasSize(applies);
         }
 
         @Test

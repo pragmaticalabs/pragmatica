@@ -155,12 +155,15 @@ public interface EntityLogSubstrate {
                         .or(true);
     }
 
-    /// [#saveCheckpoint(String, int, long, byte[])] recording `lineage` with the checkpoint. The default drops it.
+    /// [#saveCheckpoint(String, int, long, byte[])] recording `lineage` with the checkpoint. `generation` is the [#cutGeneration] the
+    /// claim and snapshot were read under: a substrate that publishes to a destroyable log refuses one that is no longer current. The
+    /// default drops both.
     default Promise<Unit> saveCheckpoint(String keyspace,
                                          int partition,
                                          long throughOffset,
                                          byte[] snapshot,
-                                         Option<byte[]> lineage) {
+                                         Option<byte[]> lineage,
+                                         long generation) {
         return saveCheckpoint(keyspace, partition, throughOffset, snapshot);
     }
 

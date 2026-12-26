@@ -8,18 +8,27 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import org.pragmatica.jbct.lint.cst.LintRun;
+import org.pragmatica.jbct.lint.cst.RootResolver.RootPlan;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Invocation;
+import org.pragmatica.jbct.lint.cst.RunOutcome.RunResult;
+import org.pragmatica.jbct.lint.cst.RunOutcome.Threads;
 
 import org.pragmatica.jbct.lint.cst.RunOutcome.Level;
 import org.apache.maven.execution.DefaultMavenExecutionRequest;
 import org.apache.maven.execution.DefaultMavenExecutionResult;
 import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.Mojo;
+import org.apache.maven.plugin.MojoExecutionException;
 import org.apache.maven.plugin.logging.SystemStreamLog;
 import org.apache.maven.project.MavenProject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.pragmatica.lang.Result;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -33,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MojoSharedRunTest {
     private static final String USER_HOME = "user.home";
     private static final String MODE = "jbct.mode";
-    private static final String ARCH_02 = "JBCT-ARCH-02";
+    private static final String IO_02 = "JBCT-IO-02";
     private static final String NAM_07 = "JBCT-NAM-07";
     private static final String RET_03 = "JBCT-RET-03";
     private static final String NOTHING_LINTED = "Nothing was linted: ";
@@ -64,7 +73,7 @@ class MojoSharedRunTest {
 
     // ---- the fixture, identical to CliSharedRunTest
 
-    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-ARCH-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
+    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-IO-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
 
     /// A business module `biz` and an infrastructure module `infra` below one repository root.
     private void bothModules() throws Exception {
@@ -213,7 +222,7 @@ class MojoSharedRunTest {
         bothModules();
         var text = text(run(wire(new CheckMojo(), repo, null, new Properties()), false));
 
-        assertThat(count(text, ARCH_02)).isEqualTo(1);
+        assertThat(count(text, "[" + IO_02 + "]")).isEqualTo(1);
         assertThat(count(text, RET_03)).isEqualTo(2);
         capture.assertLogged(logs);
         assertThat(text).contains("mode=business (from ").contains("mode=infrastructure (from ");
@@ -240,7 +249,8 @@ class MojoSharedRunTest {
 
         run(lint(biz, biz), true);
 
-        assertThat(findings()).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz");
+        // A directory declared as main and test is a main root: JBCT-IO-02 judges it (#2527)
+        assertThat(findings()).containsExactlyInAnyOrder(IO_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz");
         assertThat(count(String.join("\n", logs), "root=" + root(biz))).isEqualTo(1);
         assertThat(logs).anyMatch(line -> line.contains("root=" + root(biz)) && line.contains("1 files; lint: 1 linted"));
     }
@@ -357,8 +367,54 @@ class MojoSharedRunTest {
             var outcome = run(goal, true);
 
             assertThat(outcome).as(goal.getClass().getSimpleName()).isPresent();
-            assertThat(outcome.get().getMessage()).contains(root(biz) + ": 1 error(s), 1 warning(s)")
+            assertThat(outcome.get().getMessage()).contains(root(biz) + ": 2 error(s), 0 warning(s)")
                                                    .contains(root(infra) + ": 1 error(s), 0 warning(s)");
         }
+    }
+
+    // ---- #4336: jbct.threads
+
+    private List<AbstractJbctMojo> everyGoal(Path main) {
+        return Stream.of(new CheckMojo(), new LintMojo(), new ScoreMojo(), new FormatCheckMojo(), new FormatMojo(), new ProcessMojo())
+                     .<AbstractJbctMojo>map(mojo -> wire(mojo, main, null, new Properties()))
+                     .toList();
+    }
+
+    @Test
+    void threads_belowOne_isRefusedByEveryGoal() throws Exception {
+        bothModules();
+
+        for (var mojo : everyGoal(repo)) {
+            var name = mojo.getClass().getSimpleName();
+
+            mojo.threads = 0;
+            var outcome = run(mojo, false);
+
+            assertThat(outcome).as(name).containsInstanceOf(MojoExecutionException.class);
+            assertThat(outcome.get().getMessage()).as(name).contains("-Djbct.threads must be at least 1, not 0");
+        }
+    }
+
+    @Test
+    void threads_setOrUnset_reachesTheInvocationOfEveryGoal() throws Exception {
+        bothModules();
+
+        for (var mojo : everyGoal(repo)) {
+            var name = mojo.getClass().getSimpleName();
+            var seen = new ArrayList<Threads>();
+
+            mojo.performer = (plan, invocation) -> recordThreads(seen, plan, invocation);
+            attempt(mojo);
+            mojo.threads = 7;
+            attempt(mojo);
+
+            assertThat(seen).as(name).containsExactly(Threads.byDefault(), new Threads(7));
+        }
+    }
+
+    private static Result<RunResult> recordThreads(List<Threads> seen, RootPlan plan, Invocation invocation) {
+        seen.add(invocation.threads());
+
+        return LintRun.lintRun(plan).perform(invocation);
     }
 }

@@ -15,7 +15,6 @@ import java.util.function.Supplier;
 
 import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.api.routes.NodeLifecycleRoutes;
-import org.pragmatica.aether.deployment.cluster.ClusterDeploymentManager;
 import org.pragmatica.aether.deployment.cluster.DrainGate;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.cluster.DrainSink;
@@ -47,7 +46,7 @@ import org.pragmatica.aether.slice.kvstore.DrainLedgerTransitions.Floor;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.worker.governor.CommunityDrainCoordinator;
 import org.pragmatica.aether.worker.isolation.CoreAbsenceDetector;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.*;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
@@ -80,7 +79,7 @@ public sealed interface DrainAssembly {
     /// Everything the drain infrastructure reads from the assembly built so far.
     record InfrastructureInputs(AetherNodeConfig config,
                                 KVStore<AetherKey, AetherValue> kvStore,
-                                RabiaNode<KVCommand<AetherKey>> clusterNode,
+                                WorkerNode<KVCommand<AetherKey>> clusterNode,
                                 InvocationHandler invocationHandler,
                                 AtomicReference<BooleanSupplier> workerProjectionFreshRef,
                                 AtomicReference<Predicate<NodeId>> departingSendersRef,
@@ -102,7 +101,7 @@ public sealed interface DrainAssembly {
 
     /// Everything the quorum-loss and core-absence drain triggers read from the assembly built so far.
     record QuorumLossInputs(AetherNodeConfig config,
-                            RabiaNode<KVCommand<AetherKey>> clusterNode,
+                            WorkerNode<KVCommand<AetherKey>> clusterNode,
                             LeaderReconciler leaderReconciler,
                             QuorumLossDetector quorumLossDetector,
                             MembershipFsm membershipFsm,
@@ -383,10 +382,10 @@ public sealed interface DrainAssembly {
     ///   life's ([DrainLedgerWriter#clearPriorLives]).
     /// - into MEMBER: no edge clears. A restarted process never reaches MEMBER under the id it drained under: the real `BootTokens`
     ///   keeps the first token of an id, refuses the restarted process and retires its id, so the drain of that life ends at its
-    ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW refuting or
-    ///   withdrawing the drain (a higher-incarnation `SwimHealthy` from a live SWIM refutation, or the #1054 undelivered-drain
-    ///   withdrawal) while the command is still in flight and the target is still to be told to drain; its entry stays, or the
-    ///   leader stops pinging the DRAIN and the node never leaves.
+    ///   own DEAD edge (pinned by `OperatorDrainRealTokensTest`). The SAME process back as MEMBER is the FSM's VIEW withdrawing
+    ///   the drain (the #1054 undelivered-drain withdrawal, the only way back for an ordered departure: a higher-incarnation
+    ///   `SwimHealthy` does not take it back, #4648) while the command is still in flight and the target is still to be told
+    ///   to drain; its entry stays, or the leader stops pinging the DRAIN and the node never leaves.
     @Contract
     static void clearOperatorDrainOnDeath(DrainLedgerWriter writer, MembershipTransitionRecord record) {
         if ("Dead".equals(record.toState())) {
@@ -498,15 +497,10 @@ public sealed interface DrainAssembly {
     }
 
     /// #688: one DRAINING report feeds both halves of a drain — the membership FSM's acknowledgement
-    /// (#1054) and the leader-side eviction loop. The CDM's `MembershipDecision.NodeDraining` arm is
-    /// never emitted (membership-v2 finale), so this listener is the ONLY production entry to
-    /// `startDrainEviction`. Package-private so the composition is pinned without booting a node.
-    static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm,
-                                                ClusterDeploymentManager clusterDeploymentManager) {
-        return drainReportListener(membershipFsm, clusterDeploymentManager::onNodeDraining);
-    }
-
-    /// The same composition with the eviction half given as a target, which the deployment wiring binds per engine (B12).
+    /// (#1054) and the leader-side eviction loop, given as a target which the deployment wiring binds (B12).
+    /// The `MembershipDecision.NodeDraining` arm is never emitted (membership-v2 finale), so this listener
+    /// is the ONLY production entry to `startDrainEviction`. Package-private so the composition is pinned
+    /// without booting a node.
     static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm, Consumer<NodeId> eviction) {
         return drainingNode -> {
             membershipFsm.onDrainAcknowledged(drainingNode);

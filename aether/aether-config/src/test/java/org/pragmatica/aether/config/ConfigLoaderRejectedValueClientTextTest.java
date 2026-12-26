@@ -37,4 +37,13 @@ class ConfigLoaderRejectedValueClientTextTest {
         assertThat(result.fold(Cause::message, _ -> "")).describedAs("log text keeps the value").contains(SENTINEL);
         assertThat(result.fold(Cause::clientMessage, _ -> "")).describedAs("client text names no value").doesNotContain(SENTINEL);
     }
+
+    @Test
+    void checkNodeDocument_layerRefusal_clientMessageNamesSectionAndKey() {
+        var doc = TomlParser.parse("[cluster]\nbogus = 1\n").unwrap();
+        var result = ConfigLoader.checkNodeDocument(doc, _ -> null, ConfigLoader.PREFLIGHT_FILESYSTEM);
+        var clientText = result.fold(Cause::clientMessage, _ -> "");
+
+        assertThat(clientText).startsWith("Invalid configuration: Config layer ").contains("cluster").contains("bogus");
+    }
 }

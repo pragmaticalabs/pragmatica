@@ -19,11 +19,13 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #2034 T19: the departure composite gives the DHT leg the legs deadline less the movement budget only when a movement drain is
-/// present, reads that presence once, and reports the DHT leg's outcome whatever the movement leg did.
+/// present and core absence did not set the end of the drain (#3374), reads that presence once, and reports the DHT leg's outcome
+/// whatever the movement leg did.
 class DepartureLegsTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(10).seconds();
     private static final long LEGS_DEADLINE = 1_000_000_000_000L;
@@ -42,6 +44,35 @@ class DepartureLegsTest {
         assertThat(outcome.isSuccess()).isTrue();
         assertThat(seen.get().legsDeadlineNanos()).isEqualTo(LEGS_DEADLINE - BUDGET.nanos());
         assertThat(seen.get().eventFloorNanos()).as("the event floor keeps the full legs deadline").isEqualTo(LEGS_DEADLINE);
+    }
+
+    /// #3374: the movement leg waits for a core acknowledgement that a cut-off worker cannot get, so it reserves nothing there.
+    @Test
+    @Timeout(10)
+    void movementPresent_endSetByCoreAbsence_dhtLegSeesTheFullLegsDeadline() {
+        var seen = new AtomicReference<DrainWindow>();
+        var legs = DepartureLegs.composed(capturing(seen, DepartureOutcome.COMPLETED),
+                                          () -> Option.some(movement(Promise.success(Unit.unit()))),
+                                          BUDGET);
+
+        legs.apply(DrainWindow.coreAbsenceWindow(LEGS_DEADLINE, 1_700_000_000_000L, () -> false)).await(SETTLE);
+
+        assertThat(seen.get().legsDeadlineNanos()).isEqualTo(LEGS_DEADLINE);
+    }
+
+    /// An ordinary commanded drain whose requests end late: the reserve no longer fits, and it is kept all the same.
+    @Test
+    @Timeout(10)
+    void movementPresent_ordinaryDrainWithLessTimeThanTheReserve_keepsTheReserve() {
+        var seen = new AtomicReference<DrainWindow>();
+        var legs = DepartureLegs.composed(capturing(seen, DepartureOutcome.COMPLETED),
+                                          () -> Option.some(movement(Promise.success(Unit.unit()))),
+                                          BUDGET);
+        var deadline = Time.nanos() + TimeSpan.timeSpan(4).seconds().nanos();
+
+        legs.apply(DrainWindow.drainWindow(deadline, 1_700_000_000_000L, () -> false)).await(SETTLE);
+
+        assertThat(seen.get().legsDeadlineNanos()).isEqualTo(deadline - BUDGET.nanos());
     }
 
     @Test

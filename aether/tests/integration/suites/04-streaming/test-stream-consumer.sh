@@ -52,7 +52,7 @@ test_publish_and_verify_count() {
     STREAM_PUBLISH_TRACE="$publish_trace"
     local i payload publish_rc
     for i in $(seq 1 "$publish_count"); do
-        payload="{\"key\":\"consumer-test-${i}\",\"data\":\"msg-${i}\",\"timestamp\":$(now_epoch)}"
+        payload="{\"data\":\"msg-${i}\"}"
         if stream_publish "$STREAM_NAME" "$payload" >/dev/null 2>"$publish_errfile"; then
             success=$((success + 1))
         else
@@ -81,7 +81,7 @@ test_publish_and_verify_count() {
             break
         fi
         [ "$SECONDS" -ge "$poll_deadline" ] && break
-        sleep 1
+        sleep 1  # sleep-ok: poll interval of a loop with a deadline, waiting for the event count
     done
     if [ -z "$msg_count" ] || ! [ "$msg_count" -ge "$publish_count" ] 2>/dev/null; then
         log_fail "totalEvents (${msg_count:-<absent>}) did not reach published (${publish_count}) within ${STREAM_COUNT_POLL_BUDGET_S:-30}s. Last /info body: $(printf '%s' "$info" | head -c 2000)"
@@ -107,7 +107,7 @@ test_stream_metadata() {
 }
 
 test_multiple_streams_isolation() {
-    local payload='{"key":"isolated","data":"test","timestamp":'$(now_epoch)'}'
+    local payload='{"data":"test"}'
     stream_publish "$ISOLATION_STREAM" "$payload" > /dev/null \
         || log_warn "isolation publish to ${ISOLATION_STREAM} failed — the assertion below is about ${STREAM_NAME} surviving it, so continuing"
 

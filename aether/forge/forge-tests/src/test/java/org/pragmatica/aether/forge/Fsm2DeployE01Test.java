@@ -25,7 +25,6 @@ import org.pragmatica.aether.node.deployment.Fsm2System;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentOutcomeStatus;
-import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
@@ -72,9 +71,8 @@ import static org.awaitility.Awaitility.await;
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Fsm2DeployE01Test {
-    private static final int BASE_PORT = 28000;
-    private static final int BASE_MGMT_PORT = 28100;
-    private static final int BASE_APP_HTTP_PORT = 28200;
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final int NODES = 3;
     private static final Duration WAIT_TIMEOUT = Duration.ofSeconds(240);
     private static final Duration DEPLOY_TIMEOUT = Duration.ofSeconds(90);
@@ -107,8 +105,7 @@ class Fsm2DeployE01Test {
     @BeforeAll
     void setUp() {
         sensors = Fsm2Sensors.capture();
-        cluster = emberCluster(NODES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "e01");
-        cluster.withDeploymentEngine(DeploymentEngine.FSM2);
+        cluster = emberCluster(NODES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "e01");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         ledger = Fsm2TxLedger.start(cluster::allNodes);
         await().atMost(WAIT_TIMEOUT)

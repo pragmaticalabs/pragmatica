@@ -105,12 +105,18 @@ public sealed interface ClusterUpgradeToml {
     }
 
     /// True when the launch artifact the profile selects (`image` for container runtimes, `jar_url` otherwise) is a
-    /// literal, i.e. carries no [NodeUserDataRenderer#VERSION_PLACEHOLDER].
+    /// literal, i.e. carries no [NodeUserDataRenderer#VERSION_PLACEHOLDER]. A `jar_sha256` is a literal too: it
+    /// names one build, whatever the URL says.
     private static boolean pinsLiterally(RuntimeProfile profile) {
-        return (profile.isContainer()
-                ? profile.image()
-                : profile.jarUrl()).filter(value -> !value.contains(NodeUserDataRenderer.VERSION_PLACEHOLDER))
-                                   .isPresent();
+        return profile.isContainer()
+               ? isLiteral(profile.image())
+               : isLiteral(profile.jarUrl()) || profile.jarSha256()
+                                                       .isPresent();
+    }
+
+    private static boolean isLiteral(Option<String> artifact) {
+        return artifact.filter(value -> !value.contains(NodeUserDataRenderer.VERSION_PLACEHOLDER))
+                       .isPresent();
     }
 
     private static boolean isPinned(ClusterBootstrapConfig config, String runtimeRef) {
@@ -150,7 +156,7 @@ public sealed interface ClusterUpgradeToml {
     }
 
     private static Result<String> confirmVersion(String rewritten, String targetVersion) {
-        return ClusterBootstrapConfigParser.parse(rewritten)
+        return ClusterBootstrapConfigParser.parseStored(rewritten)
                                            .map(config -> config.cluster()
                                                                 .version())
                                            .filter(new ClusterConfigError.ParseFailed("Rewritten config does not read back cluster.version '" + targetVersion

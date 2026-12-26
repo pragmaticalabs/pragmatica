@@ -9,25 +9,41 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.serialization.Codec;
 
 
+/// `schemaRequired` is `[deployment] schema_required` of blueprint.toml, resolved once at publish (absent: `true`).
+/// It is the one value both readers of the stored record use; `resourcesConfig` is never consulted for it (#4397).
 @Codec
 public record ExpandedBlueprint(BlueprintId id,
                                 List<ResolvedSlice> loadOrder,
                                 Option<String> resourcesConfig,
-                                SecurityOverrides securityOverrides) {
+                                SecurityOverrides securityOverrides,
+                                boolean schemaRequired) {
     public static ExpandedBlueprint expandedBlueprint(BlueprintId id, List<ResolvedSlice> loadOrder) {
-        return new ExpandedBlueprint(id, List.copyOf(loadOrder), Option.none(), SecurityOverrides.EMPTY);
+        return expandedBlueprint(id, loadOrder, Option.none());
     }
 
     public static ExpandedBlueprint expandedBlueprint(BlueprintId id,
                                                       List<ResolvedSlice> loadOrder,
                                                       Option<String> resourcesConfig) {
-        return new ExpandedBlueprint(id, List.copyOf(loadOrder), resourcesConfig, SecurityOverrides.EMPTY);
+        return expandedBlueprint(id, loadOrder, resourcesConfig, SecurityOverrides.EMPTY);
     }
 
     public static ExpandedBlueprint expandedBlueprint(BlueprintId id,
                                                       List<ResolvedSlice> loadOrder,
                                                       Option<String> resourcesConfig,
                                                       SecurityOverrides securityOverrides) {
-        return new ExpandedBlueprint(id, List.copyOf(loadOrder), resourcesConfig, securityOverrides);
+        return expandedBlueprint(id, loadOrder, resourcesConfig, securityOverrides, true);
+    }
+
+    public static ExpandedBlueprint expandedBlueprint(BlueprintId id,
+                                                      List<ResolvedSlice> loadOrder,
+                                                      Option<String> resourcesConfig,
+                                                      SecurityOverrides securityOverrides,
+                                                      boolean schemaRequired) {
+        return new ExpandedBlueprint(id, List.copyOf(loadOrder), resourcesConfig, securityOverrides, schemaRequired);
+    }
+
+    /// This blueprint with the artifact's resources.toml text attached; every other value is kept.
+    public ExpandedBlueprint withResourcesConfig(Option<String> resourcesConfig) {
+        return new ExpandedBlueprint(id, loadOrder, resourcesConfig, securityOverrides, schemaRequired);
     }
 }

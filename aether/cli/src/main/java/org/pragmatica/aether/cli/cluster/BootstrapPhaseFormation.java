@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.cli.CliJson;
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapError;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfig;
@@ -32,7 +34,6 @@ import static org.pragmatica.lang.Option.option;
 sealed interface BootstrapPhaseFormation {
     record unused() implements BootstrapPhaseFormation {}
 
-    JsonMapper JSON = JsonMapper.defaultJsonMapper();
     long STORE_RETRY_BUDGET_MS = 60_000L;
     long STORE_RETRY_INTERVAL_MS = 2_000L;
 
@@ -82,7 +83,7 @@ sealed interface BootstrapPhaseFormation {
                : "http";
     }
 
-    private static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
+    static Result<BootstrapContext> finalizeClusterFormation(BootstrapContext ctx, String apiKey) {
         var updatedCtx = ctx.withApiKey(apiKey);
 
         return storeClusterConfig(updatedCtx).flatMap(_ -> storeApiKey(updatedCtx, apiKey))
@@ -96,7 +97,7 @@ sealed interface BootstrapPhaseFormation {
 
     @Contract
     private static void persistApiKeyFile(ClusterName clusterName, String apiKey) {
-        var keyFile = Path.of(System.getProperty("user.home"), ".aether", "clusters", clusterName.value(), "api-key");
+        var keyFile = CliEnvironment.underHome(".aether", "clusters", clusterName.value(), "api-key");
         // #287: the persisted admin api-key file must be owner-only (0600). Replaces the deprecated
         // File.setReadable/setWritable dance with POSIX permissions via SecureFiles.
         ensureParentDir(keyFile).flatMap(_ -> SecureFiles.writeSecure(keyFile, apiKey))
@@ -234,7 +235,7 @@ sealed interface BootstrapPhaseFormation {
         var healthUrl = scheme + "://" + endpoint + "/api/v1/health";
 
         return ClusterBootstrapOrchestrator.httpGet(healthUrl, apiKey)
-                                           .flatMap(JSON::readTree)
+                                           .flatMap(CliJson.mapper()::readTree)
                                            .map(node -> healthMeetsFloor(node, quorumFloor))
                                            .or(false);
     }
@@ -246,7 +247,7 @@ sealed interface BootstrapPhaseFormation {
         var healthUrl = scheme + "://" + endpoint + "/api/v1/health";
 
         return ClusterBootstrapOrchestrator.httpGet(healthUrl, apiKey)
-                                           .flatMap(JSON::readTree)
+                                           .flatMap(CliJson.mapper()::readTree)
                                            .map(node -> node.path("nodeCount")
                                                             .asInt(0))
                                            .option();
@@ -315,10 +316,13 @@ sealed interface BootstrapPhaseFormation {
     /// the nodes booted with. That is bit-for-bit the value `BootstrapAdminKeyLeg` registers
     /// cluster-side, so the quorum poll authenticates instead of taking a 401 from a healthy cluster.
     ///
-    /// Empty only when there is neither a configured key nor a cluster secret; the poll then runs
-    /// unauthenticated exactly as before, leaving a non-secured cluster unaffected.
+    /// #4517 — only an entry with role ADMIN counts as configured. A simple `api_keys` entry is VIEWER
+    /// on the node and is refused when the configuration is stored.
+    ///
+    /// Empty only when there is neither a configured ADMIN key nor a cluster secret; the requests then
+    /// carry no key, leaving a non-secured cluster unaffected.
     static Option<String> resolveManagementKey(BootstrapContext ctx) {
-        return extractConfiguredApiKey(ctx.config()).orElse(() -> derivedAdminKey(ctx.clusterSecret()));
+        return findAdminKey(ctx.config()).orElse(() -> derivedAdminKey(ctx.clusterSecret()));
     }
 
     private static Option<String> derivedAdminKey(String clusterSecret) {
@@ -330,10 +334,6 @@ sealed interface BootstrapPhaseFormation {
         return ClusterSecretDerivation.bootstrapAdminKey(clusterSecret)
                                       .onFailure(cause -> System.err.println("  Warning: could not derive the bootstrap admin key: " + cause.message()))
                                       .option();
-    }
-
-    private static Option<String> extractConfiguredApiKey(ClusterBootstrapConfig config) {
-        return findAdminKey(config).orElse(() -> findFirstSimpleKey(config));
     }
 
     private static Option<String> findAdminKey(ClusterBootstrapConfig config) {
@@ -351,17 +351,6 @@ sealed interface BootstrapPhaseFormation {
                                                                                                            "authorization_role")
                                                                                                 .or("")))
                                                     .map(name -> name.substring(prefix.length())))
-                                 .findFirst());
-    }
-
-    private static Option<String> findFirstSimpleKey(ClusterBootstrapConfig config) {
-        return Option.from(config.sources()
-                                 .values()
-                                 .stream()
-                                 .flatMap(source -> source.nodeConfig()
-                                                          .flatMap(doc -> doc.getStringList("app-http", "api_keys"))
-                                                          .flatMap(keys -> Option.from(keys.stream().findFirst()))
-                                                          .stream())
                                  .findFirst());
     }
 

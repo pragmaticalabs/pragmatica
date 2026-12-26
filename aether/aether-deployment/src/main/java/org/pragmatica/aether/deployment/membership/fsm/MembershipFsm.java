@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DownHysteresisMet;
+import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainAcknowledged;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainRequested;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.DrainUnacknowledged;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.JoinGraceExpiredNeverHealthy;
@@ -267,9 +268,9 @@ public final class MembershipFsm {
 
     /// Departing-RECOVERY listener (seed-500 part 2, symmetry fix) invoked ONCE per fresh
     /// DEPARTING→MEMBER recovery transition — at the SAME central dispatch chokepoint
-    /// ([`MemberTracking#dispatch`]). The ONLY edge that recovers a member out of DEPARTING back to
-    /// MEMBER is `recoverFromDepartingIfNewer` ([`MembershipState`]): a `SwimHealthy` carrying a
-    /// STRICTLY-NEWER incarnation (the drainer restarted / refuted its drain mid-flight). Because
+    /// ([`MemberTracking#dispatch`]). Two edges take a member out of DEPARTING back to MEMBER: a
+    /// `SwimHealthy` at a STRICTLY-NEWER incarnation when the departure was not ordered
+    /// (`recoverFromDepartingIfNewer` in [`MembershipState`]), and the withdrawal of an unacknowledged drain. Because
     /// such a member was already JOINED (`everJoined` stays true across MEMBER→DEPARTING, cleared
     /// only on the DEAD edge), the Wave-4 JOINED `MembershipDeltaEdge` is suppressed on this
     /// recovery — so NO `MembershipDecision.NodeJoined` is emitted and the normal
@@ -854,24 +855,26 @@ public final class MembershipFsm {
     /// Operator / controller requested `id` drain gracefully (M10, cluster-topology-overhaul
     /// Wave 7 — the drain command is routed THROUGH the FSM instead of bypassing it). Drives
     /// OBSERVED/MEMBER/SUSPECT → DEPARTING: the target stops counting toward effective and the
-    /// DEPARTING timeout (H2) terminalizes it if it goes silent; a `SwimHealthy` at a strictly
-    /// higher incarnation recovers it mid-drain. When the timeout finds the DRAIN unacknowledged and no
-    /// death evidence, it withdraws the drain back to MEMBER instead (#1054). Ignored in DEPARTING/DEAD.
+    /// DEPARTING timeout (H2) terminalizes it if it goes silent; a `SwimHealthy` does not take it back,
+    /// whatever its incarnation (#4648). When the timeout finds the DRAIN unacknowledged and no
+    /// death evidence, it withdraws the drain back to MEMBER instead (#1054). In a departure from silence it marks the
+    /// departure as ordered and restarts the timeout, once. Ignored in an ordered departure and in DEAD.
     @Contract
     public void onDrainRequested(NodeId id) {
         withMember(id, tracking -> tracking.dispatch(new DrainRequested()));
     }
 
     /// The leader observed `id` reporting `DRAINING` on its pong: the target received the DRAIN and acted on it
-    /// (#1054). LATCHED for the member's current drain episode ([`MemberTracking#drainAcknowledged`]): a drainee
+    /// (#1054). LATCHED for the member's current drain episode ([`MembershipState.Departure#ACKNOWLEDGED`]): a drainee
     /// that acknowledged and then halted stops ponging, and the leader's readiness sweep forgets it within
     /// `pingInterval × 3` — long before the DEPARTING timeout — so the acknowledgement cannot be a live read at
     /// expiry. An acknowledged drain terminalizes at expiry; only a never-acknowledged drain with no death evidence
-    /// is withdrawn. Never creates tracking for an id this FSM has not observed: a pong alone is not membership
+    /// is withdrawn. Ignored outside an ordered departure, so a report seen before the order, or after its withdrawal, arms nothing:
+    /// a target that got the DRAIN after the withdrawal ends through SWIM's FAULTY edge. Never creates tracking for an id this FSM has not observed: a pong alone is not membership
     /// evidence. Idempotent — production calls it on every `DRAINING` pong.
     @Contract
     public void onDrainAcknowledged(NodeId id) {
-        Option.option(members.get(id)).onPresent(tracking -> tracking.inTransition(tracking::latchDrainAcknowledgement));
+        Option.option(members.get(id)).onPresent(tracking -> tracking.dispatch(new DrainAcknowledged()));
     }
 
     /// The presence sampler down-hysteresis threshold was crossed for `id` (sustained absence over the
@@ -947,6 +950,12 @@ public final class MembershipFsm {
         return activeDispatches.containsKey(id) || Option.option(members.get(id))
                                                          .map(MemberTracking::isDead)
                                                          .or(false);
+    }
+
+    /// Whether a dispatch for the node has not finished running its staged hooks: its state may already show an edge that the listeners
+    /// have not been told of.
+    public boolean dispatchInFlight(NodeId id) {
+        return activeDispatches.containsKey(id);
     }
 
     /// Whether no DEAD edge can come for the node (#3858 round 2): it is not tracked, and no dispatch for it is in flight. A scope
@@ -1494,13 +1503,12 @@ public final class MembershipFsm {
 
     /// Departing-recovery hook invoked CENTRALLY on the fresh DEPARTING→MEMBER recovery transition
     /// (detected in [`MemberTracking#dispatch`]). Fires the [`#onDepartingRecovery`] listener
-    /// (default no-op) so the DHT ring re-adds a node that refuted its drain via a strictly-newer
-    /// incarnation — the symmetric counterpart to [`#onDepartingEdge`]'s prune. Reached only via
-    /// `recoverFromDepartingIfNewer` in [`MembershipState`]; idempotent with the normal
+    /// (default no-op) so the DHT ring re-adds a node that refuted its suspicion or whose undelivered drain
+    /// was withdrawn — the symmetric counterpart to [`#onDepartingEdge`]'s prune. Idempotent with the normal
     /// `onNodeJoined` ring-add path.
     @Contract
     private void onDepartingRecoveryEdge(NodeId id) {
-        log.info("MembershipFsm member {} recovered DEPARTING→MEMBER (refuted drain) — re-adding to DHT ring", id);
+        log.info("MembershipFsm member {} recovered DEPARTING→MEMBER — re-adding to DHT ring", id);
         onDepartingRecovery.accept(id);
     }
 
@@ -1769,8 +1777,7 @@ public final class MembershipFsm {
         /// ring-prune; default no-op upstream.
         private final Consumer<NodeId> onEnteredDeparting;
         /// Departing-recovery sink (seed-500 part 2, symmetry fix) — invoked from [`#dispatch`] on
-        /// the fresh DEPARTING→MEMBER recovery transition (`recoverFromDepartingIfNewer`: a
-        /// strictly-newer-incarnation `SwimHealthy` refuting the drain). Wired to the DHT ring
+        /// the fresh DEPARTING→MEMBER recovery transition (a refuted silence or a withdrawn drain). Wired to the DHT ring
         /// RE-ADD; the symmetric counterpart to [`#onEnteredDeparting`]. Default no-op upstream.
         private final Consumer<NodeId> onDepartingRecovery;
         /// Reachability-latch sink (#1853) — invoked from [`#applyEvent`] on the one-way edge where
@@ -1844,21 +1851,6 @@ public final class MembershipFsm {
         /// fenced rejoin (DEAD→OBSERVED→MEMBER) re-fires JOINED because the flag was cleared.
         /// Mutated only under this monitor, like the co-confirmation flags.
         private boolean everJoined = false;
-        /// Whether the CURRENT tenure in DEPARTING was entered on [`DrainRequested`] (#1054). Assigned on
-        /// every fresh edge INTO `Departing` ([`#enteredDeparting`]), so a later sustained-absence or
-        /// graceful-leave departure never inherits a previous drain's flag. Only a drain-initiated
-        /// departure has a DRAIN whose delivery can be in doubt, so only it can be withdrawn at expiry.
-        /// Mutated only under this monitor.
-        private boolean drainInitiated = false;
-        /// Whether the target acknowledged THIS drain episode's DRAIN (#1054 round 2): latched by
-        /// [`#latchDrainAcknowledgement`] when the leader records a `DRAINING` pong, and never cleared by a later
-        /// silence — a drainee that acknowledged and then halted must still terminalize after the readiness view
-        /// has forgotten it. RESET RULE: cleared on every fresh edge INTO `Departing` ([`#enteredDeparting`]), so
-        /// each drain episode starts unacknowledged and an acknowledgement observed before the drain can never
-        /// pre-arm it. A newer incarnation cannot carry a latch forward either: in DEPARTING the only
-        /// newer-incarnation edge is the `SwimHealthy` recovery to MEMBER, which ends the episode, so the next drain
-        /// re-enters DEPARTING and resets. Read only by [`#isWithdrawableDrain`]. Mutated only under this monitor.
-        private boolean drainAcknowledged = false;
         /// Transport-connectivity flag for the join-grace reaper gate (gate RCA fix,
         /// 2026-06-11): flipped by the [`PeerConnected`] / [`PeerDisconnected`] events already
         /// dispatched into this FSM (the flag is bookkeeping ONLY — the state table's handling
@@ -1898,7 +1890,8 @@ public final class MembershipFsm {
         /// ([`#dispatch`]).
         private Option<ScheduledFuture<?>> evictionBackstopHandle = Option.none();
         /// Pending DEPARTING timeout (H2, Wave 7). `Some(future)` while the member is in DEPARTING;
-        /// armed on the fresh edge INTO `Departing`, cancelled on any edge OUT of it (recovery or
+        /// armed on the fresh edge INTO `Departing`, restarted once by a drain ordered during a departure from
+        /// silence, cancelled on any edge OUT of it (recovery or
         /// death via another path). The firing task re-checks the state under this monitor
         /// ([`#terminalizeIfStillDeparting`]) so a recovery racing the fired-but-not-yet-run task
         /// can never be killed. Mutated only under the per-member monitor.
@@ -2011,8 +2004,8 @@ public final class MembershipFsm {
         ///   UpHysteresisMet recovery, H2 DEPARTING→MEMBER recovery) runs [`#clearConfirmedDeath`]
         ///   — a recovered member's next death needs FRESH co-confirmation evidence, never stale
         ///   `swimFaultySeen`/`livenessGoneSeen` flags — and cancels the join-grace reaper.
-        /// - H2 DEPARTING timeout: armed on the fresh edge INTO `Departing`, cancelled on any edge
-        ///   OUT of it.
+        /// - H2 DEPARTING timeout: armed on the fresh edge INTO `Departing`, restarted once when a drain is
+        ///   ordered during a departure from silence (#4648), cancelled on any edge OUT of it.
         /// - M10 join-grace re-arm: a fenced rejoin (was DEAD, now OBSERVED) re-arms the reaper for
         ///   the new tenure; death cancels it.
         @Contract
@@ -2057,6 +2050,7 @@ public final class MembershipFsm {
             trackReachabilityEvidence(event);
             var wasDead = isDead();
             var wasDeparting = isDeparting();
+            var wasUnordered = isDepartingUnordered();
             var from = stateName();
 
             fsm.dispatch(event);
@@ -2086,7 +2080,11 @@ public final class MembershipFsm {
             }
 
             if (!wasDeparting && isDeparting()) {
-                enteredDeparting(event, emissions);
+                enteredDeparting(emissions);
+            }
+
+            if (wasUnordered && isDeparting() && !isDepartingUnordered()) {
+                armDepartureTimeout();
             }
 
             if (wasDeparting && !isDeparting()) {
@@ -2102,7 +2100,7 @@ public final class MembershipFsm {
             }
 
             if (!wasDead && isDead()) {
-                enteredDead(event, emissions);
+                enteredDead(event, isDrainedDead(), emissions);
             }
 
             if (!wasReachable && everReachable) {
@@ -2169,20 +2167,16 @@ public final class MembershipFsm {
         /// drain-command edge. Reached only via the deliberate-departure transitions
         /// (`DrainRequested` / `SwimDeparted` / `DownHysteresisMet`) — the transport-doubt flaps
         /// never reach DEPARTING in the [`MembershipState`] table — so this can never storm per
-        /// QUIC flap. The ring prune it actuates is idempotent with the later DEAD-edge prune. Also
-        /// records whether this DEPARTING tenure was drain-initiated and starts it unacknowledged (#1054,
-        /// [`#drainInitiated`], [`#drainAcknowledged`]).
-        private synchronized void enteredDeparting(MembershipEvent triggeringEvent, List<Runnable> emissions) {
-            drainInitiated = triggeringEvent instanceof DrainRequested;
-            drainAcknowledged = false;
+        /// QUIC flap. The ring prune it actuates is idempotent with the later DEAD-edge prune.
+        private synchronized void enteredDeparting(List<Runnable> emissions) {
             armDepartureTimeout();
             emissions.add(() -> onEnteredDeparting.accept(id));
         }
 
         /// Fresh DEPARTING→MEMBER recovery fan-out (seed-500 part 2, symmetry fix): fire the
         /// manager's recovery hook once so the DHT ring re-adds this member, undoing the
-        /// [`#enteredDeparting`] prune. Reached only via `recoverFromDepartingIfNewer`
-        /// ([`MembershipState`]) — a strictly-newer-incarnation `SwimHealthy` refuting the drain.
+        /// [`#enteredDeparting`] prune. Reached via a refuted silence or a withdrawn drain
+        /// ([`MembershipState.Departing`]).
         /// The departure-timeout cancellation is already done by the `wasDeparting && !isDeparting`
         /// branch in [`#dispatch`]; this branch is scoped to the MEMBER recovery target ONLY (the
         /// DEPARTING→DEAD timeout exit does not match), so it never re-adds a dying node. Idempotent
@@ -2197,8 +2191,11 @@ public final class MembershipFsm {
         /// fires only from OBSERVED, so the event check uniquely identifies it; the other DEAD paths
         /// — graceful `SwimDeparted`, co-confirmed eviction, DEPARTING timeout — do NOT fire it), and
         /// emit the REMOVED delta for a previously-JOINED member (clearing `everJoined` so a fenced
-        /// rejoin re-emits JOINED).
-        private synchronized void enteredDead(MembershipEvent triggeringEvent, List<Runnable> emissions) {
+        /// rejoin re-emits JOINED). `commanded` (#3374) says the member died in the DEPARTING tenure of a drain it had
+        /// acknowledged ([`MembershipState.Dead#drained`]); a member that recovered and then died was not drained.
+        private synchronized void enteredDead(MembershipEvent triggeringEvent,
+                                              boolean commanded,
+                                              List<Runnable> emissions) {
             cancelEvictionBackstop();
             cancelJoinGrace();
             emissions.add(() -> onEnteredDead.accept(id));
@@ -2218,7 +2215,8 @@ public final class MembershipFsm {
                 var edge = new MembershipDeltaEdge(id,
                                                    MembershipDeltaEdge.Kind.REMOVED,
                                                    incarnation(),
-                                                   descriptor.role());
+                                                   descriptor.role(),
+                                                   commanded);
 
                 emissions.add(() -> deltaSink.accept(edge));
 
@@ -2253,7 +2251,7 @@ public final class MembershipFsm {
         /// interleaving leaves a re-offer scheduled on a retired tracking.
         @Contract
         synchronized void armRejoinReoffer(long incarnation, Runnable reoffer) {
-            if (retired || !(fsm.current() instanceof MembershipState.Dead dead) || incarnation <= dead.terminalIncarnation()) {
+            if (retired || !(fsm.current() instanceof MembershipState.Dead dead) || dead.drained() || incarnation <= dead.terminalIncarnation()) {
                 return;
             }
 
@@ -2305,8 +2303,17 @@ public final class MembershipFsm {
             rejoinReofferHandle = Option.none();
         }
 
+        /// An acknowledged drain ran to its end (#4648): the member had stopped taking work before it left (#3374).
+        private synchronized boolean isDrainedDead() {
+            return fsm.current() instanceof MembershipState.Dead dead && dead.drained();
+        }
+
         private synchronized boolean isDeparting() {
             return fsm.current() instanceof MembershipState.Departing;
+        }
+
+        private synchronized boolean isDepartingUnordered() {
+            return fsm.current() instanceof MembershipState.Departing departing && departing.departure() == MembershipState.Departure.UNORDERED;
         }
 
         /// Seed-promotion guard: dispatch [`UpHysteresisMet`] (OBSERVED→MEMBER) only when the FSM is
@@ -2460,8 +2467,9 @@ public final class MembershipFsm {
         /// Arm the DEPARTING timeout (H2, Wave 7): after [`#departureTimeout`] of remaining in
         /// DEPARTING the member terminalizes to DEAD via a delayed `Stopped` — a drainer that went
         /// silent must not wedge in DEPARTING forever (the pre-Wave-7 inescapable trap). Replaces
-        /// any stale handle defensively; armed only from the fresh-edge-into-DEPARTING branch of
-        /// [`#dispatch`], so no double-arm occurs in practice.
+        /// a pending handle. Armed by [`#dispatch`] on the fresh edge into DEPARTING, and once more when a
+        /// drain is ordered during a departure from silence (#4648): the target gets the whole window to
+        /// acknowledge. A repeated order does not extend it.
         private synchronized void armDepartureTimeout() {
             cancelDepartureTimeout();
             if (!retired) {
@@ -2513,26 +2521,18 @@ public final class MembershipFsm {
             }
         }
 
-        /// Latch this episode's drain acknowledgement (#1054 round 2) — see [`#drainAcknowledged`]. The caller
-        /// holds the transition guard, so a latch cannot land between a firing expiry's read of
-        /// [`#isWithdrawableDrain`] and its dispatch. Harmless outside a drain-initiated DEPARTING: the flag is
-        /// read only there, and every entry into DEPARTING clears it.
-        @Contract
-        private synchronized void latchDrainAcknowledgement() {
-            drainAcknowledged = true;
-        }
-
         /// The withdrawal predicate (#1054), all reads under ONE monitor acquisition: this DEPARTING
-        /// tenure was drain-initiated, its DRAIN was never acknowledged ([`#drainAcknowledged`]), the
-        /// member had joined (MEMBER is where it counted before the drain, so a never-joined member is
+        /// tenure was ordered and its DRAIN never acknowledged ([`MembershipState.Departure#ORDERED`]), the
+        /// member had joined or was seen alive since the order (a member never seen alive is
         /// never withdrawn INTO the counted set), and no death evidence arrived. Death evidence is
         /// SWIM-FAULTY, or a liveness loss the transport has not since contradicted: transport may VETO
         /// a death with a re-established link, exactly as in [`#joinGraceReapDeferred`], and never
-        /// supplies life.
+        /// supplies life. A `SwimHealthy` clears the evidence seen before it in every state (#4648).
         private synchronized boolean isWithdrawableDrain() {
-            return drainInitiated
-                   && !drainAcknowledged
-                   && everJoined
+            return fsm.current() instanceof MembershipState.Departing departing
+                   && departing.departure() == MembershipState.Departure.ORDERED
+                   && (everJoined || departing.ctx()
+                                              .aliveSinceOrder())
                    && !swimFaultySeen
                    && (!livenessGoneSeen || transportConnected);
         }

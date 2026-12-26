@@ -25,7 +25,7 @@ import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.consensus.net.ClusterNetwork;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
@@ -89,7 +89,7 @@ class DrainAssemblyPushSettledWiringTest {
                                                              Promise<DeparturePushReport> push,
                                                              AtomicInteger exits) {
         var config = Mockito.mock(AetherNodeConfig.class);
-        var clusterNode = (RabiaNode<KVCommand<AetherKey>>) Mockito.mock(RabiaNode.class);
+        var clusterNode = (WorkerNode<KVCommand<AetherKey>>) Mockito.mock(WorkerNode.class);
         var kvStore = (KVStore<AetherKey, AetherValue>) Mockito.mock(KVStore.class);
         when(config.self()).thenReturn(SELF);
         when(clusterNode.network()).thenReturn(Mockito.mock(ClusterNetwork.class));

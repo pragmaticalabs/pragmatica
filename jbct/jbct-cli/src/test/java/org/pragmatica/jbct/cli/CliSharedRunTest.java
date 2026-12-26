@@ -5,9 +5,13 @@ import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pragmatica.jbct.lint.cst.RunOutcome.Line;
 
@@ -26,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// same tree and findings `jbct-maven-plugin`'s `MojoSharedRunTest` uses; the run's lines are pinned once, in `RunLinesTest`.
 class CliSharedRunTest {
     private static final String USER_HOME_PROPERTY = "user.home";
-    private static final String ARCH_02 = "JBCT-ARCH-02";
+    private static final String IO_02 = "JBCT-IO-02";
     private static final String NAM_07 = "JBCT-NAM-07";
     private static final String RET_03 = "JBCT-RET-03";
     private static final String PASSED_BANNER = "passed JBCT compliance check";
@@ -62,7 +66,7 @@ class CliSharedRunTest {
         System.setErr(savedErr);
     }
 
-    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-ARCH-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
+    private static final List<String> BOTH_MODULES_FINDINGS = List.of("JBCT-IO-02@biz", "JBCT-RET-03@biz", "JBCT-NAM-07@biz", "JBCT-RET-03@infra");
 
     /// A business module `biz` and an infrastructure module `infra` below one repository root.
     private void bothModules() throws Exception {
@@ -178,7 +182,7 @@ class CliSharedRunTest {
 
         run(new CheckCommand(), repo.toString());
 
-        assertThat(count(text(), ARCH_02)).isEqualTo(1);
+        assertThat(count(text(), "[" + IO_02 + "]")).isEqualTo(1);
         assertThat(count(text(), RET_03)).isEqualTo(2);
         assertPrintedTheReceivedReport();
     }
@@ -191,7 +195,7 @@ class CliSharedRunTest {
 
         run(new LintCommand(), "--format", "json", biz.toString(), biz.resolve("org").toString(), biz.resolve("./org").toString());
 
-        assertThat(findings()).containsExactlyInAnyOrder(ARCH_02 + "@biz", RET_03 + "@biz", NAM_07 + "@biz");
+        assertThat(findings()).containsExactlyInAnyOrder("JBCT-IO-02@biz", RET_03 + "@biz", NAM_07 + "@biz");
         assertThat(count(runText(), "root=" + root(biz))).isEqualTo(1);
         assertThat(captured.result().examined()).isOne();
     }
@@ -366,5 +370,52 @@ class CliSharedRunTest {
 
         assertThat(run(new ScoreCommand(), off.toString())).isZero();
         assertThat(text()).doesNotContain("maxDensity").doesNotContain("max-density");
+    }
+
+    // ---- #4336: --threads
+
+    @Test
+    void threads_belowOne_isRefusedByEveryCommand() throws Exception {
+        bothModules();
+
+        for (Object command : List.of(new LintCommand(), new CheckCommand(), new ScoreCommand(), new FormatCommand())) {
+            var name = command.getClass().getSimpleName();
+
+            assertThat(run(command, "--threads", "0", repo.toString())).as(name).isEqualTo(2);
+            assertThat(err.toString()).as(name).contains("Error: --threads must be at least 1, not 0");
+            assertThat(out.toString()).as(name).isEmpty();
+        }
+    }
+
+    @Test
+    void threads_anyCount_givesTheStdoutAndExitOfOneThread() throws Exception {
+        bothModules();
+        for (var index = 0; index < 8; index++) {
+            module("more" + index, "mode = \"business\"\n");
+        }
+
+        for (var command : List.<Supplier<Object>>of(LintCommand::new, CheckCommand::new, ScoreCommand::new)) {
+            assertSameAtAnyThreadCount(command);
+        }
+        assertSameAtAnyThreadCount(FormatCommand::new, "--check");
+    }
+
+    private void assertSameAtAnyThreadCount(Supplier<Object> command, String... options) {
+        var exit = run(command.get(), arguments(options, "--threads", "1"));
+        var stdout = out.toString();
+
+        assertThat(stdout).isNotEmpty();
+        for (var threads : List.of("2", "4", "8")) {
+            assertThat(run(command.get(), arguments(options, "--threads", threads))).as(threads).isEqualTo(exit);
+            assertThat(out.toString()).as(threads).isEqualTo(stdout);
+        }
+        assertThat(run(command.get(), arguments(options))).as("default").isEqualTo(exit);
+        assertThat(out.toString()).as("default").isEqualTo(stdout);
+    }
+
+    private String[] arguments(String[] options, String... more) {
+        return Stream.of(Arrays.stream(options), Arrays.stream(more), Stream.of(repo.toString()))
+                     .flatMap(Function.identity())
+                     .toArray(String[]::new);
     }
 }

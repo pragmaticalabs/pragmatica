@@ -4,9 +4,12 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.stream.storage;
 
+import java.util.Locale;
+
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Functions.Fn2;
+import org.pragmatica.lang.Functions.Fn3;
 import org.pragmatica.lang.utils.Causes;
 
 
@@ -26,6 +29,7 @@ public sealed interface PartitionStorageError extends Cause {
         REF_NAME_INVALID("A block ref name must be 1 to 65535 bytes of UTF-8 and not blank"),
         BLOCK_HASH_LENGTH("A block id must be a 32-byte SHA-256 hash"),
         NEXT_OFFSET_BELOW_FROM("A slice's next offset is below its from offset"),
+        EPOCH_BELOW_FIRST_OFFSET("A log that begins at offset 0 has no record before it, so it takes no last epoch"),
         MINI_INDEX_MISMATCH("The block's mini-index does not match the positions of its records");
         private final String message;
         General(String message) {
@@ -224,6 +228,91 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// The log's tail holds a record at `foundOffset` but none at `offset` below it, and no sealed block holds `offset` either:
+    /// records below the log's end are lost, so the read fails rather than skip them.
+    record TailGap(long offset, long foundOffset, String message) implements PartitionStorageError {
+        static final Fn2<TailGap, Long, Long> FACTORY = Causes.forTwoValues("The log holds no record at offset %d, but one above it at offset %d",
+                                                                            TailGap::new);
+
+        static TailGap tailGap(long offset, long foundOffset) {
+            return FACTORY.apply(offset, foundOffset);
+        }
+    }
+
+    /// The read that starts at `fromOffset` met a damaged frame in the log, so what it asked for cannot be answered in full: it is
+    /// neither the end of the log nor a missing record, and the records found before the damage are not returned as a shorter
+    /// answer. `origin` is what the log reported and names the file and the byte. Records above the damage can be read from the next
+    /// confirmed index entry on. An open does not search the log, so damage in the middle of it is first noticed by a read of it.
+    record LogUnreadable(String streamUid, int partition, long fromOffset, Cause origin, String message) implements PartitionStorageError, Cause.Wrapped {
+        static LogUnreadable logUnreadable(String streamUid, int partition, long fromOffset, Cause origin) {
+            return new LogUnreadable(streamUid,
+                                     partition,
+                                     fromOffset,
+                                     origin,
+                                     String.format(Locale.ROOT,
+                                                   "The read from offset %d of partition %d of stream %s met damage in the log: %s",
+                                                   fromOffset,
+                                                   partition,
+                                                   streamUid,
+                                                   origin.message()));
+        }
+    }
+
+    /// An append came while a cut of the partition was waiting or running: the record could fall under the cut, so it is refused
+    /// before it is written. The owner appends again once the cut's Promise has resolved.
+    record CutPending(String streamUid, int partition, String message) implements PartitionStorageError {
+        static final Fn2<CutPending, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s is being cut: no append is accepted until the cut is over",
+                                                                                    CutPending::new);
+
+        static CutPending cutPending(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
+        }
+    }
+
+    /// A restart of the log began and is not complete ([PartitionStorage#restartAt]): what the log and the sealed blocks hold is
+    /// being discarded, so nothing is read or written until a restart succeeds or the partition is opened again.
+    record RestartUnfinished(String streamUid, int partition, String message) implements PartitionStorageError {
+        static final Fn2<RestartUnfinished, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s has an unfinished restart of its log: restart it again or reopen it",
+                                                                                           RestartUnfinished::new);
+
+        static RestartUnfinished restartUnfinished(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
+        }
+    }
+
+    /// The log is marked, for a reason this build does not know, so this build cannot say that the reason is over. A build that knows
+    /// it can, and a restart replaces the mark.
+    record MarkUnrecognized(String streamUid, int partition, String message) implements PartitionStorageError {
+        static final Fn2<MarkUnrecognized, String, Integer> FACTORY = Causes.forTwoValues("Partition %2$d of stream %1$s is marked for a reason this build does not know: its catch-up cannot be declared finished",
+                                                                                          MarkUnrecognized::new);
+
+        static MarkUnrecognized markUnrecognized(String streamUid, int partition) {
+            return FACTORY.apply(streamUid, partition);
+        }
+    }
+
+    /// The log was restarted while a read from `fromOffset` ran: the block it was about to read belongs to the discarded log. A new
+    /// read answers from the restarted one.
+    record ReadOvertakenByRestart(long fromOffset, String message) implements PartitionStorageError {
+        static final Fn1<ReadOvertakenByRestart, Long> FACTORY = Causes.forOneValue("The log was restarted during the read from offset %d: read again",
+                                                                                    ReadOvertakenByRestart::new);
+
+        static ReadOvertakenByRestart readOvertakenByRestart(long fromOffset) {
+            return FACTORY.apply(fromOffset);
+        }
+    }
+
+    /// A sync of write `writeSeq` cannot be confirmed: a cut that removed records covered the writes through `cutSeq`, so the
+    /// record may be gone.
+    record SyncOvertakenByCut(long writeSeq, long cutSeq, String message) implements PartitionStorageError {
+        static final Fn2<SyncOvertakenByCut, Long, Long> FACTORY = Causes.forTwoValues("Write %d cannot be confirmed: a cut covered the writes through %d",
+                                                                                       SyncOvertakenByCut::new);
+
+        static SyncOvertakenByCut syncOvertakenByCut(long writeSeq, long cutSeq) {
+            return FACTORY.apply(writeSeq, cutSeq);
+        }
+    }
+
     /// A cut from `fromOffset` would remove offsets a sealed block already holds (the sealed range ends at `sealedEnd`).
     record CutBelowSealed(long fromOffset, long sealedEnd, String message) implements PartitionStorageError {
         static final Fn2<CutBelowSealed, Long, Long> FACTORY = Causes.forTwoValues("A cut from offset %d would remove sealed offsets: the sealed range ends at %d",
@@ -234,6 +323,17 @@ public sealed interface PartitionStorageError extends Cause {
         }
     }
 
+    /// A seal through `toOffset` would cover records above `committedOffset`, the highest committed offset (-1 when nothing is):
+    /// a sealed block is immutable, so a record that may still be cut never enters one.
+    record SealAboveCommitted(long toOffset, long committedOffset, String message) implements PartitionStorageError {
+        static final Fn2<SealAboveCommitted, Long, Long> FACTORY = Causes.forTwoValues("Cannot seal through offset %d: only offsets through %d are committed",
+                                                                                       SealAboveCommitted::new);
+
+        static SealAboveCommitted sealAboveCommitted(long toOffset, long committedOffset) {
+            return FACTORY.apply(toOffset, committedOffset);
+        }
+    }
+
     /// A seal asked for `[fromOffset, toOffset]`, which is empty or reaches above the durable tail.
     record NothingToSeal(long fromOffset, long toOffset, String message) implements PartitionStorageError {
         static final Fn2<NothingToSeal, Long, Long> FACTORY = Causes.forTwoValues("Nothing to seal in the range %d to %d: it is empty or above the durable tail",
@@ -241,6 +341,17 @@ public sealed interface PartitionStorageError extends Cause {
 
         static NothingToSeal nothingToSeal(long fromOffset, long toOffset) {
             return FACTORY.apply(fromOffset, toOffset);
+        }
+    }
+
+    /// The record at `offset`, packed alone, makes a block of `blockBytes`, over the instance's maximum block size of `maxBytes`:
+    /// no seal can cover it, so the log keeps it and every record after it.
+    record RecordExceedsBlock(long offset, long blockBytes, long maxBytes, String message) implements PartitionStorageError {
+        static final Fn3<RecordExceedsBlock, Long, Long, Long> FACTORY = Causes.forThreeValues("The record at offset %d needs a block of %d bytes, over the maximum block size of %d bytes",
+                                                                                               RecordExceedsBlock::new);
+
+        static RecordExceedsBlock recordExceedsBlock(long offset, long blockBytes, long maxBytes) {
+            return FACTORY.apply(offset, blockBytes, maxBytes);
         }
     }
 

@@ -64,6 +64,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// The same drops over every store in the process: the test harness reads it after each test, outside the code under test.
     private static final AtomicLong PROCESS_FENCED_WRITE_ONLY_DROPS = new AtomicLong();
 
+    /// Bare `Put`s this replica refused because the value is not of the type the [ValueTypedKey] declares (#4546).
+    private final AtomicLong mistypedPutRefusals = new AtomicLong();
+
+    private final ThrottledWarning mistypedPutWarning = ThrottledWarning.throttledWarning(log::warn,
+                                                                                          System::nanoTime,
+                                                                                          REFUSAL_SUMMARY_INTERVAL_NANOS,
+                                                                                          "value-type write refusals");
+
     private final ThrottledWarning refusalWarning = ThrottledWarning.throttledWarning(log::warn,
                                                                                       System::nanoTime,
                                                                                       REFUSAL_SUMMARY_INTERVAL_NANOS,
@@ -620,8 +628,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                              .toList())))
                             .orElse(() -> firstRefusal(KVCommand.RefusalKind.ARM,
                                                        keysWhere(mutations,
-                                                                 mutation -> !armAdmits(mutation) || !unitAdmits(transaction,
-                                                                                                                 mutation))));
+                                                                 mutation -> !armAdmits(transaction, mutation) || !unitAdmits(transaction,
+                                                                                                                              mutation))));
     }
 
     private Option<KVCommand.Refusal> leaderRefusal(KVCommand.LeaderTransaction<K, V> transaction) {
@@ -734,17 +742,60 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// The committed-state fences a mutation must pass once its expected value matches: no write to the [LeaderKey]; a
     /// removal never of a [RestoreAuthorityKey] cell, an [OwnerFenced] value, or a fenced value [#staleRemove] refuses
     /// (a [LeaderAuthorized] value or a [LeaderAuthorizedKey] key excepted: a leader transaction may delete them), nor of a committed
-    /// [WriteOnceKey] value ([#removesWriteOnce]); a replacement never one [#staleWrite] refuses.
-    private boolean armAdmits(KVCommand.Mutation<K, V> mutation) {
+    /// [WriteOnceKey] value ([#removesWriteOnce]), nor of a [PresenceGuarded] key whose required key stays ([#keepsRequiredKey]); a replacement never of a
+    /// [PresenceGuarded] key whose required key goes ([#removesRequiredKey]), else as [#replacementAdmits] says.
+    private boolean armAdmits(KVCommand.LeaderTransaction<K, V> transaction, KVCommand.Mutation<K, V> mutation) {
         return ! (mutation.key() instanceof LeaderKey)
                && mutation.replacement()
                           .fold(() -> !(mutation.key() instanceof RestoreAuthorityKey)
                                       && !(storage.get(mutation.key()) instanceof OwnerFenced<?, ?>)
                                       && !removalBarred(mutation.key())
                                       && !removesWriteOnce(mutation.key())
+                                      && !keepsRequiredKey(transaction,
+                                                           mutation.key())
                                       && leaderMayRemove(mutation),
-                                value -> !staleWrite(mutation.key(),
-                                                     value));
+                                value -> !removesRequiredKey(transaction,
+                                                             mutation.key()) && replacementAdmits(transaction,
+                                                                                                  mutation,
+                                                                                                  value));
+    }
+
+    /// A replacement is admitted unless [#staleWrite] refuses it. One that [#restores] a backed-up value is judged by every arm but the step rule
+    /// ([#skipsAnIllegalStep]), whose place [TransitionFenced#restoreRefusal] takes.
+    private boolean replacementAdmits(KVCommand.LeaderTransaction<K, V> transaction,
+                                      KVCommand.Mutation<K, V> mutation,
+                                      V value) {
+        return restores(transaction, mutation, value)
+               ? standingKind(mutation.key(), value).isEmpty()
+               : !staleWrite(mutation.key(), value);
+    }
+
+    /// #2981: the restore's write of a backed-up [TransitionFenced] value: into an absent key (the expected value, already compared to committed
+    /// storage, is none), by a transaction that witnesses the admitting restore decision, of a value that is a legal state of its type.
+    private boolean restores(KVCommand.LeaderTransaction<K, V> transaction,
+                             KVCommand.Mutation<K, V> mutation,
+                             V value) {
+        return value instanceof TransitionFenced restored
+               && mutation.expected()
+                          .isEmpty()
+               && witnessesRestore(transaction)
+               && restored.restoreRefusal()
+                          .isEmpty();
+    }
+
+    /// Whether the transaction witnesses a [RestoreAuthorityKey] cell whose committed decision admits restore writes. The WITNESS check has already
+    /// compared the witness to committed storage, so a transaction holding a replaced decision does not get here.
+    private boolean witnessesRestore(KVCommand.LeaderTransaction<K, V> transaction) {
+        return transaction.guards()
+                          .stream()
+                          .map(KVCommand.ReadWitness::key)
+                          .anyMatch(this::admitsRestoreWrites);
+    }
+
+    private boolean admitsRestoreWrites(K key) {
+        return key instanceof RestoreAuthorityKey
+               && storage.get(key) instanceof RestoreAuthority authority
+               && authority.admitsUnits();
     }
 
     /// #4228 O-1219-ENC-A (C-D6MODE-1 Q2): the removal of a committed [WriteOnceKey] value, bare or in a leader transaction; see that type.
@@ -810,6 +861,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private Option<V> handlePut(Put<K, V> put) {
         if (staleWrite(put.key(), put.value())) {
             reportStaleEpochRefusal(put.key(), put.value());
+            reportMistypedPutRefusal(put.key(), put.value());
 
             return Option.option(storage.get(put.key()));
         }
@@ -847,7 +899,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// to any [EpochBearing] value (ownership fence, and the H4 leader fence through [LeaderValue]), a non-successor write to a [VersionFenced] value (lost-update fence,
     /// RFC-0018 #570), a regressive write to a [MonotonicFenced] value (running-max fence,
     /// #700), a same-scope regressive or older-scope write to a [ScopedMonotonic] value (scoped advance-only fence, #1961), a write to an [AssignmentGuarded] key by anything but its committed assignee (#1271), or a write that would erase a committed
-    /// [LeaderAuthorized] or [OwnerFenced] marker (fence-drop arms), or a write that would change the committed non-empty community of a [CommunityFenced] value (#1840), or a write that would replace the committed life of an [IncarnationFenced] value (#1278), or a release of a [HolderFenced] hold by anyone but its committed holder, or a holder-bound write to a [HolderGuarded] key made after that holder was superseded (#1155), or a write to a [RestoreAuthorityKey] key that is not a [RestoreAuthority] admitting the committed value, or a `RestoreAuthority` value written anywhere else (#3303), or a different value over a committed [WriteOnceKey] value (#4228). All arms are pure functions of the committed storage content and the
+    /// [LeaderAuthorized] or [OwnerFenced] marker (fence-drop arms), or a write that would change the committed non-empty community of a [CommunityFenced] value (#1840), or a write that would replace the committed life of an [IncarnationFenced] value (#1278), or a release of a [HolderFenced] hold by anyone but its committed holder, or a holder-bound write to a [HolderGuarded] key made after that holder was superseded (#1155), or a write to a [RestoreAuthorityKey] key that is not a [RestoreAuthority] admitting the committed value, or a `RestoreAuthority` value written anywhere else (#3303), or a different value over a committed [WriteOnceKey] value (#4228), or a write to a [PresenceGuarded] key whose required key is absent (#2981), or a value of another type under a [ValueTypedKey] (#2981). All arms are pure functions of the committed storage content and the
     /// incoming value alone, so every replica decides identically inside the consensus applier.
     /// Snapshot restore ([#restoreSnapshot]) intentionally bypasses all fences: a restored snapshot
     /// is the authoritative committed state, not a competing write.
@@ -864,8 +916,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                : staleKind(key, incoming);
     }
 
-    /// Rows 2 to 5 of [#putRefusal]: what [#staleWrite] refuses.
+    /// Rows 2 to 5 of [#putRefusal]: what [#staleWrite] refuses. The step rule is last, so [#replacementAdmits] can judge a write without it.
     private Option<KVCommand.RefusalKind> staleKind(K key, Object incoming) {
+        return standingKind(key, incoming).orElse(() -> kindWhen(skipsAnIllegalStep(key, incoming),
+                                                                 KVCommand.RefusalKind.ARM));
+    }
+
+    /// [#staleKind] without the step rule of [TransitionFenced] ([#skipsAnIllegalStep]).
+    private Option<KVCommand.RefusalKind> standingKind(K key, Object incoming) {
         return kindWhen(unassignedWrite(key, incoming),
                         KVCommand.RefusalKind.GUARD).orElse(() -> kindWhen(staleEpochWrite(key, incoming),
                                                                            KVCommand.RefusalKind.EPOCH))
@@ -881,7 +939,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                : Option.none();
     }
 
-    /// The twelve arms of [#staleWrite] that have no kind of their own.
+    /// The arms of [#staleWrite] that have no kind of their own, except [#skipsAnIllegalStep], which [#staleKind] asks last.
     private boolean otherArmRefuses(K key, Object incoming) {
         return dropsOwnerFence(key, incoming) || dropsLeaderAuthorization(key, incoming) || staleSuccessorWrite(key,
                                                                                                                 incoming) || regressiveWatermarkWrite(key,
@@ -891,9 +949,9 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                                                                                                                                                                                                                             incoming) || writesUnheld(key,
                                                                                                                                                                                                                                                                       incoming) || homelessRestoreAuthority(key,
                                                                                                                                                                                                                                                                                                             incoming) || unadmittedRestoreAuthority(key,
-                                                                                                                                                                                                                                                                                                                                                    incoming) || skipsAnIllegalStep(key,
-                                                                                                                                                                                                                                                                                                                                                                                    incoming) || rewritesWriteOnce(key,
-                                                                                                                                                                                                                                                                                                                                                                                                                   incoming);
+                                                                                                                                                                                                                                                                                                                                                    incoming) || rewritesWriteOnce(key,
+                                                                                                                                                                                                                                                                                                                                                                                   incoming) || lacksRequiredKey(key) || mistypesValue(key,
+                                                                                                                                                                                                                                                                                                                                                                                                                                       incoming);
     }
 
     /// Row 1 of [#putRefusal]: a [LeaderAuthorized] incoming or committed value, a [RestoreAuthorityKey], [LeaderAuthorizedKey] or [RetiredWithUnit] key. A plain
@@ -963,6 +1021,35 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         return incoming instanceof TransitionFenced in && !in.admitsFrom(Option.<Object> option(storage.get(key)));
     }
 
+    /// #2981: a write to a [PresenceGuarded] key while nothing is committed under the key it requires; see that type.
+    private boolean lacksRequiredKey(K key) {
+        return key instanceof PresenceGuarded guarded && Option.option(storage.get(guarded.requiredKey())).isEmpty();
+    }
+
+    /// #2981: a bare removal of a [PresenceGuarded] key while a value is committed under the key it requires; see that type.
+    private boolean holdsRequiredKey(K key) {
+        return key instanceof PresenceGuarded guarded && Option.option(storage.get(guarded.requiredKey())).isPresent();
+    }
+
+    /// #2981: [#holdsRequiredKey] for a leader transaction, which may remove both keys at once.
+    private boolean keepsRequiredKey(KVCommand.LeaderTransaction<K, V> transaction, K key) {
+        return holdsRequiredKey(key)
+               && key instanceof PresenceGuarded guarded
+               && !removes(transaction, guarded.requiredKey());
+    }
+
+    /// #2981: a put to a [PresenceGuarded] key in the leader transaction that removes the key it requires; [#lacksRequiredKey] sees only the
+    /// storage before the transaction.
+    private boolean removesRequiredKey(KVCommand.LeaderTransaction<K, V> transaction, K key) {
+        return key instanceof PresenceGuarded guarded && removes(transaction, guarded.requiredKey());
+    }
+
+    /// #2981: a write of a value that is not of the type its [ValueTypedKey] holds; see that type.
+    private static boolean mistypesValue(Object key, Object incoming) {
+        return key instanceof ValueTypedKey typed && !typed.valueType()
+                                                           .isInstance(incoming);
+    }
+
     /// #1278: a write that would replace the committed non-zero life of an [IncarnationFenced] value; see that type.
     private boolean reincarnates(K key, Object incoming) {
         return incoming instanceof IncarnationFenced in
@@ -1024,6 +1111,31 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
         }
     }
 
+    /// A plain `Put` refused for its value's type leaves no other trace either, so it is counted ([#mistypedPutRefusals]) and reported by a
+    /// throttled WARN: the first refusal of each (key class, value class) pair in full, repeats summarised. The line names the two types and the
+    /// key's class, never the key's content or the value.
+    private void reportMistypedPutRefusal(K key, Object incoming) {
+        if (key instanceof ValueTypedKey typed && mistypesValue(key, incoming)) {
+            var refusals = mistypedPutRefusals.incrementAndGet();
+
+            mistypedPutWarning.report(List.of(key.getClass(), incoming.getClass()),
+                                      () -> "Refused a put under a " + key.getClass()
+                                                                          .getSimpleName()
+                                           + " key: it takes " + typed.valueType()
+                                                                      .getSimpleName()
+                                           + ", the value is a " + incoming.getClass()
+                                                                           .getSimpleName()
+                                           + " (refusals: " + refusals
+                                           + ")");
+        }
+    }
+
+    /// How many plain `Put`s this replica has refused for the type of their value (see [#reportMistypedPutRefusal]). A put that the key or a
+    /// marked value already drops, whatever its type, is not counted.
+    public long mistypedPutRefusals() {
+        return mistypedPutRefusals.get();
+    }
+
     /// The throttled WARN behind [#reportStaleEpochRefusal], for tests and diagnostics.
     ThrottledWarning refusalWarning() {
         return refusalWarning;
@@ -1075,8 +1187,8 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// write (no committed value, or a non-fenced one) passes: there is no chain to fence yet.
     /// Deterministic for the same reason as the arms above: reads only committed storage and the
     /// incoming value. A rejected write mutates nothing and emits NO notification; callers detect
-    /// the loss by re-reading committed state after the apply (batch merging makes the applier's
-    /// return value unattributable — see [VersionFenced]).
+    /// the loss by re-reading committed state after the apply (the applier's return value does not
+    /// report it — see [VersionFenced]).
     private boolean staleSuccessorWrite(K key, Object incoming) {
         return incoming instanceof VersionFenced in
                && storage.get(key) instanceof VersionFenced stored
@@ -1160,7 +1272,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     private Option<V> handleRemove(Remove<K> remove) {
-        if (staleRemove(remove) || removesWriteOnce(remove.key())) {
+        if (staleRemove(remove) || removesWriteOnce(remove.key()) || holdsRequiredKey(remove.key())) {
             return Option.option(storage.get(remove.key()));
         }
 
@@ -1247,7 +1359,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     }
 
     /// The serializer used for snapshot serialization. [StateMachine#createBatch] reuses it to
-    /// derive a deterministic content-based batch id.
+    /// derive the command-hash part of a batch id.
     @Override
     public Serializer serializer() {
         return serializer;

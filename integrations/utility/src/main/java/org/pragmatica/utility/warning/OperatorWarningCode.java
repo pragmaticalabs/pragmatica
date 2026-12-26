@@ -108,6 +108,9 @@ public enum OperatorWarningCode {
     /// reachable (#1835): no QUIC handshake, SWIM ALIVE or health evidence. It never joined, so it did not
     /// fail; NODE_FAILED and the CRITICAL node-health alert are reserved for members that had.
     NODE_NEVER_JOINED("node-never-joined", "membership", WarningLevel.WARNING),
+    /// This node applied its own committed record saying it has departed: the majority removed it, and it exits (code 78). Its NodeId cannot
+    /// serve again; start the node under a fresh one. A past event with no recovery code. Subject is the node.
+    NODE_REMOVED_BY_MAJORITY("node-removed-by-majority", "membership", WarningLevel.WARNING),
     /// An operator drain or shutdown was FORCED past the slice `minAvailable` floor (#1720): the target hosts
     /// ACTIVE slice instances whose remaining count falls below the floor, so those slices run degraded, or go
     /// dark, until re-placed. The subject is the target node; the message names each slice and its counts.
@@ -118,8 +121,13 @@ public enum OperatorWarningCode {
     SLICE_FLOOR_DRAIN_REFUSED("slice-floor-drain-refused", "deployment", WarningLevel.WARNING),
     /// The recovery of a [#SLICE_FLOOR_DRAIN_REFUSED], same subject (#1720): a drain or shutdown for a target that was
     /// earlier refused by the slice floor has now been admitted (the floor cleared, or the operator forced it). INFO,
-    /// published only after a published refusal for that target, and it clears the refusal's throttle window (#752).
-    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted", "deployment", WarningLevel.INFO, SLICE_FLOOR_DRAIN_REFUSED),
+    /// raised only after a refusal for that target, and it clears the refusal's throttle window (#752). It closes across nodes: a new
+    /// leader reads the open refusal from the retained cluster event log and closes what an earlier leader published (#2015).
+    SLICE_FLOOR_DRAIN_ADMITTED("slice-floor-drain-admitted",
+                               "deployment",
+                               WarningLevel.INFO,
+                               SLICE_FLOOR_DRAIN_REFUSED,
+                               true),
     /// The cluster retired a node (scale-down, departure, drain, replacement) and could NOT confirm that its instance is terminated at the
     /// compute provider after every bounded retry (#2062): the instance may still be running, and billing. The subject is the node; the
     /// message names the node, the last cause and what to do. Its recovery is [#INSTANCE_TERMINATION_CONFIRMED].
@@ -202,6 +210,8 @@ public enum OperatorWarningCode {
     /// D.6 row 10: an artifact's placement does not parse, so its target is unplaced; once per episode. Subject is the artifact. Closed by
     /// [#PLACEMENT_VALID].
     INVALID_PLACEMENT("invalid-placement", "deployment", WarningLevel.WARNING),
+    /// A pending join of a node whose committed membership record departed was refused: that NodeId is not re-admitted. Subject is the node.
+    JOIN_REFUSED_DEPARTED("join-refused-departed", "deployment", WarningLevel.INFO),
     /// D.6 row 11: the refused process does not return under that id.
     JOIN_REFUSED_PROCESS("join-refused-process", "deployment", WarningLevel.INFO),
     /// D.6 row 12: supersession is permanent for that incarnation.
@@ -395,7 +405,8 @@ public enum OperatorWarningCode {
     /// version, so the cluster runs mixed versions until it ends. The subject is always `upgrade` (there is one run). Closed by
     /// [#UPGRADE_COMPLETED] or [#UPGRADE_ABORTED].
     UPGRADE_STARTED("upgrade-started", "upgrade", WarningLevel.INFO),
-    /// The recovery of [#UPGRADE_STARTED]: every node reports the target version.
+    /// The recovery of [#UPGRADE_STARTED]: every node in the leader's view reports the target version, or the message names the nodes the
+    /// run did not see upgraded. A node absent from that view for the whole run is not named.
     UPGRADE_COMPLETED("upgrade-completed", "upgrade", WarningLevel.INFO, UPGRADE_STARTED),
     /// The recovery of [#UPGRADE_STARTED] for a run an operator abandoned: the cluster is left running the versions named in the
     /// message, and no replacement is left half-done (an abort waits for the replacement in flight to end).
@@ -1357,6 +1368,54 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
+    /// A resource that slices on this node have open failed three checks in a row (#3943), for example a database that died after the
+    /// slices loaded. Subject is the node and the section, `<node>/<section>`; the message names the type, the slices that use it and
+    /// the cause of the last failure. Only a section with `health = "required"` also takes the node out of `/health/ready`. Closed by
+    /// [#RESOURCE_HEALTHY].
+    /// Recovery action: repair what the cause names. The checks go on by themselves, so nothing has to be restarted.
+    RESOURCE_UNHEALTHY("resource-unhealthy", "resource", WarningLevel.WARNING),
+    /// The recovery of [#RESOURCE_UNHEALTHY], same subject (#3943): no resource of the section is unhealthy on this node any more. The
+    /// last one answered a check, or was released by the slices that used it; the message says which. INFO, published only after a
+    /// published warning for the subject.
+    RESOURCE_HEALTHY("resource-healthy", "resource", WarningLevel.INFO, RESOURCE_UNHEALTHY),
+    /// A committed stream configuration gets no stream catalog entry (#4470): its name is no stream address, it carries no incarnation, its shape is
+    /// not positive, another configuration of the same address has the entry, or a newer version wrote the stored definition. Raised by the leader,
+    /// once per leadership and reason. Subject is the stored configuration name. Closed by [#STREAM_CATALOG_ENTRY_ACCEPTED].
+    STREAM_CATALOG_ENTRY_REFUSED("stream-catalog-entry-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_CATALOG_ENTRY_REFUSED], same subject (#4470): nothing refuses the configuration any more, because it was changed or
+    /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
+    STREAM_CATALOG_ENTRY_ACCEPTED("stream-catalog-entry-accepted",
+                                  "stream-catalog",
+                                  WarningLevel.INFO,
+                                  STREAM_CATALOG_ENTRY_REFUSED),
+    /// The committed configuration of a stream asks for a change an existing stream cannot take (#4470), so its catalog entry keeps the earlier
+    /// settings. Raised by the leader, once per leadership while the difference lasts. Subject is the stored configuration name. Closed by
+    /// [#STREAM_SETTINGS_CHANGE_SETTLED].
+    STREAM_SETTINGS_CHANGE_REFUSED("stream-settings-change-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_SETTINGS_CHANGE_REFUSED], same subject (#4470): the committed configuration asks for no refused change any more, or
+    /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
+    STREAM_SETTINGS_CHANGE_SETTLED("stream-settings-change-settled",
+                                   "stream-catalog",
+                                   WarningLevel.INFO,
+                                   STREAM_SETTINGS_CHANGE_REFUSED),
+    /// The leader retired the catalog entry of a stream whose committed configuration is gone (#4470). INFO: a record of the end of the stream,
+    /// it opens no alarm. Subject is the stream address.
+    STREAM_DEFINITION_RETIRED("stream-definition-retired", "stream-catalog", WarningLevel.INFO),
+    /// The leader's writes to the stream catalog do not go through (#4470): the retry backoff reached its maximum. The retries go on. Raised by the
+    /// leader, once until the catalog is up to date again. Subject is the leader node. Closed by [#STREAM_CATALOG_WRITE_RESUMED].
+    STREAM_CATALOG_WRITE_STALLED("stream-catalog-write-stalled", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_CATALOG_WRITE_STALLED], same subject (#4470): the catalog is up to date again. Raised by the leader that raised the
+    /// warning, in the same leadership: a stall that ends during a leader change gets no recovery.
+    STREAM_CATALOG_WRITE_RESUMED("stream-catalog-write-resumed",
+                                 "stream-catalog",
+                                 WarningLevel.INFO,
+                                 STREAM_CATALOG_WRITE_STALLED),
+    /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
+    /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
+    ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),
+    /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
+    /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
+    ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

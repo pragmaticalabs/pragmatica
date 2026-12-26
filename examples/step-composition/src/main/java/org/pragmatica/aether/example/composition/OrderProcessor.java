@@ -1,5 +1,7 @@
 package org.pragmatica.aether.example.composition;
 
+import org.pragmatica.aether.example.composition.io.OrderEventListener;
+import org.pragmatica.aether.example.composition.io.PersistOrder;
 import org.pragmatica.aether.example.composition.shared.OrderId;
 import org.pragmatica.aether.slice.annotation.Slice;
 import org.pragmatica.lang.Promise;

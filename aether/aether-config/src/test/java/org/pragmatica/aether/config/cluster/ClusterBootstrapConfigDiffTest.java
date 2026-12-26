@@ -16,7 +16,6 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfig.clusterBootstrapConfig;
 import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfigDiff.diff;
-import static org.pragmatica.aether.config.cluster.ClusterBootstrapConfigDiff.formatPlan;
 import static org.pragmatica.aether.config.cluster.ClusterIdentity.clusterIdentity;
 import static org.pragmatica.aether.config.cluster.CoreTopology.defaultCoreTopology;
 import static org.pragmatica.aether.config.cluster.InfrastructureConfig.infrastructureConfig;
@@ -338,19 +337,13 @@ class ClusterBootstrapConfigDiffTest {
     }
 
     @Nested
-    class FormatTests {
+    class ActionRenderingTests {
         @Test
-        void formatPlan_nonEmpty_producesReadableOutput() {
-            var stored = forgeConfig(3);
-            var desired = forgeConfig(5);
-            var plan = diff(stored, desired);
+        void diff_scaleUp_rendersTheOperatorLine() {
+            var plan = diff(forgeConfig(3), forgeConfig(5));
 
-            var output = formatPlan(plan, stored, desired);
-
-            assertThat(output).contains("Cluster: test-cluster");
-            assertThat(output).contains("Current: 3 cores");
-            assertThat(output).contains("Desired: 5 cores");
-            assertThat(output).contains("~ forge.core  count: 3 -> 5");
+            assertThat(plan.allActions()).extracting(action -> action.symbol() + " " + action.description())
+                                         .containsExactly("~ forge.core  count: 3 -> 5");
         }
     }
 
@@ -401,6 +394,14 @@ class ClusterBootstrapConfigDiffTest {
         }
 
         @Test
+        void diff_jarHashAlone_isReported() {
+            var stored = withProfile(runtimeProfile(RuntimeType.JVM, none(), none(), some("https://h/x.jar"), some("aa")));
+            var desired = withProfile(runtimeProfile(RuntimeType.JVM, none(), none(), some("https://h/x.jar"), some("bb")));
+
+            assertThat(diff(stored, desired).modifications()).containsExactly(new DiffAction.RuntimeProfileChange(RUNTIME_REF, "jar_sha256"));
+        }
+
+        @Test
         void diff_identicalProfile_emptyPlan() {
             var config = withProfile(runtimeProfile(RuntimeType.DOCKER, some("img:1"), none()));
 
@@ -425,7 +426,7 @@ class ClusterBootstrapConfigDiffTest {
             assertThat(diff(stored, desired).isEmpty()).isTrue();
         }
 
-        /// The order feeds the `~` lines of `formatPlan`, which the operator reads: sorted by profile name,
+        /// The order feeds the `~` lines the operator reads: sorted by profile name,
         /// not by hash order. Names chosen so their `HashSet` iteration order is not alphabetical.
         @Test
         void diff_severalProfilesChanged_planIsOrderedByProfileName() {
@@ -440,14 +441,18 @@ class ClusterBootstrapConfigDiffTest {
         }
 
         @Test
-        void formatPlan_severalProfilesChanged_listsProfilesInNameOrder() {
+        void diff_severalProfilesChanged_describesProfilesInNameOrder() {
             var stored = withImages("img:1", "charlie", "alpha", "bravo");
             var desired = withImages("img:2", "charlie", "alpha", "bravo");
 
-            var output = formatPlan(diff(stored, desired), stored, desired);
+            var lines = diff(stored, desired).allActions()
+                                             .stream()
+                                             .map(DiffAction::description)
+                                             .toList();
 
-            assertThat(output.indexOf("runtime.alpha")).isPositive().isLessThan(output.indexOf("runtime.bravo"));
-            assertThat(output.indexOf("runtime.bravo")).isLessThan(output.indexOf("runtime.charlie"));
+            assertThat(lines).satisfiesExactly(line -> assertThat(line).contains("runtime.alpha"),
+                                               line -> assertThat(line).contains("runtime.bravo"),
+                                               line -> assertThat(line).contains("runtime.charlie"));
         }
     }
 }

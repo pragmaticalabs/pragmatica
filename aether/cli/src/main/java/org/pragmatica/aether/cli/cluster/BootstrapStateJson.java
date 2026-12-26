@@ -9,12 +9,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.FirewallId;
 import org.pragmatica.aether.environment.FirewallName;
 import org.pragmatica.aether.environment.SourceName;
 import org.pragmatica.aether.cli.cluster.BootstrapState.PhaseStatus;
-import org.pragmatica.json.JsonMapper;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
@@ -32,8 +32,6 @@ import static org.pragmatica.lang.Result.success;
 @SuppressWarnings({"JBCT-SEQ-01", "JBCT-UTIL-02"})
 sealed interface BootstrapStateJson {
     record unused() implements BootstrapStateJson {}
-
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
 
     static String toJson(BootstrapState state) {
         var sb = new StringBuilder(512);
@@ -66,7 +64,9 @@ sealed interface BootstrapStateJson {
     }
 
     static Result<BootstrapState> fromJson(String json) {
-        return MAPPER.readTree(json).flatMap(BootstrapStateJson::parseTree);
+        return CliJson.mapper()
+                      .readTree(json)
+                      .flatMap(BootstrapStateJson::parseTree);
     }
 
     /// The cluster name is parsed OUT of the lifted block: a state file naming a cluster outside the
@@ -207,7 +207,7 @@ sealed interface BootstrapStateJson {
     /// No schema-version field marks the file's generation (a format decision, not made here); the type
     /// name is the only discriminator the reader has.
     @SuppressWarnings("JBCT-PAT-01")
-    static CreatedResource parseSingleResourceNode(JsonNode node, ClusterName clusterName) {
+    private static CreatedResource parseSingleResourceNode(JsonNode node, ClusterName clusterName) {
         var type = node.path("type").asText("");
 
         return switch (type) {
@@ -216,16 +216,11 @@ sealed interface BootstrapStateJson {
                                                                                 node.path("sourceName").asText(),
                                                                                 node.path("role").asText());
             case "CloudFirewall" -> parseCloudFirewall(node, clusterName);
-            case "FloatingIpAssignment" -> CreatedResource.FloatingIpAssignment.floatingIpAssignment(node.path("provider").asText(),
-                                                                                                     node.path("floatingIp").asText(),
-                                                                                                     node.path("targetNodeId").asText());
             case "DockerNetwork" -> CreatedResource.DockerNetwork.dockerNetwork(node.path("networkName").asText());
             case "DockerContainer" -> CreatedResource.DockerContainer.dockerContainer(requiredId(node,
                                                                                                  type,
                                                                                                  "containerId"),
                                                                                       node.path("sourceName").asText());
-            case "SshDeployedConfig" -> CreatedResource.SshDeployedConfig.sshDeployedConfig(node.path("host").asText(),
-                                                                                            node.path("remotePath").asText());
             case "SshKeyResource" -> CreatedResource.SshKeyResource.sshKeyResource(node.path("provider").asText(),
                                                                                    node.path("sshKeyId").asLong(),
                                                                                    node.path("name").asText());
@@ -340,14 +335,12 @@ sealed interface BootstrapStateJson {
 
     @Contract
     @SuppressWarnings("JBCT-PAT-01")
-    static void appendResourceJson(StringBuilder sb, CreatedResource resource) {
+    private static void appendResourceJson(StringBuilder sb, CreatedResource resource) {
         switch (resource) {
             case CreatedResource.ProvisionedVm vm -> appendVm(sb, vm);
             case CreatedResource.CloudFirewall firewall -> appendCloudFirewall(sb, firewall);
-            case CreatedResource.FloatingIpAssignment ip -> appendFloatingIp(sb, ip);
             case CreatedResource.DockerContainer container -> appendDockerContainer(sb, container);
             case CreatedResource.DockerNetwork network -> appendDockerNetwork(sb, network);
-            case CreatedResource.SshDeployedConfig config -> appendSshConfig(sb, config);
             case CreatedResource.SshKeyResource key -> appendSshKey(sb, key);
         }
     }
@@ -386,16 +379,6 @@ sealed interface BootstrapStateJson {
           .append("\"}");
     }
 
-    private static void appendFloatingIp(StringBuilder sb, CreatedResource.FloatingIpAssignment ip) {
-        sb.append("{\"type\": \"FloatingIpAssignment\", \"provider\": \"")
-          .append(escapeJson(ip.provider()))
-          .append("\", \"floatingIp\": \"")
-          .append(escapeJson(ip.floatingIp()))
-          .append("\", \"targetNodeId\": \"")
-          .append(escapeJson(ip.targetNodeId()))
-          .append("\"}");
-    }
-
     private static void appendDockerNetwork(StringBuilder sb, CreatedResource.DockerNetwork network) {
         sb.append("{\"type\": \"DockerNetwork\", \"networkName\": \"")
           .append(escapeJson(network.networkName()))
@@ -407,14 +390,6 @@ sealed interface BootstrapStateJson {
           .append(escapeJson(container.containerId()))
           .append("\", \"sourceName\": \"")
           .append(escapeJson(container.sourceName()))
-          .append("\"}");
-    }
-
-    private static void appendSshConfig(StringBuilder sb, CreatedResource.SshDeployedConfig config) {
-        sb.append("{\"type\": \"SshDeployedConfig\", \"host\": \"")
-          .append(escapeJson(config.host()))
-          .append("\", \"remotePath\": \"")
-          .append(escapeJson(config.remotePath()))
           .append("\"}");
     }
 

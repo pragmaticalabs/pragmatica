@@ -356,7 +356,7 @@ final class FlowPrinter {
     /// under v6 keyword/punctuation tokens are not CST children, so we drive iteration
     /// via the TokenArray.
     private void walkTokens(Cursor.Branch parent) {
-        var kids = parent.children().toList();
+        var kids = parent.childList();
 
         walkTokenRange(parent, kids, parent.firstTokenIdx(), parent.lastTokenIdx());
     }
@@ -437,7 +437,7 @@ final class FlowPrinter {
     /// Used by special handlers that need to know which terminal/child they're emitting.
     private void walkTokensWith(Cursor.Branch parent, TokenWalker walker) {
         var tokens = parent.cst().tokens();
-        var kids = parent.children().toList();
+        var kids = parent.childList();
         int kidIdx = 0;
         int t = parent.firstTokenIdx();
         int end = parent.lastTokenIdx();
@@ -828,7 +828,7 @@ final class FlowPrinter {
     /// - `Stmt[<other>]` for unbraced single-statement bodies → walk tokens
     /// No brace-shape detection needed (per Stage 0 findings).
     private void printStmt(Cursor.Branch stmt) {
-        var kids = stmt.children().toList();
+        var kids = stmt.childList();
 
         if (kids.size() == 1 && kids.get(0).kindIs(RuleKind.BLOCK) && kids.get(0) instanceof Cursor.Branch block) {
             printBlock(block);
@@ -1316,7 +1316,7 @@ final class FlowPrinter {
 
     // ===== Chains and postfix =====
     private void printUnary(Cursor.Branch unary) {
-        var kids = unary.children().toList();
+        var kids = unary.childList();
         Cursor primary = null;
         Cursor.Branch postfix = null;
         var directPostOps = new ArrayList<Cursor>();
@@ -1603,14 +1603,14 @@ final class FlowPrinter {
     private void printPostfix(Cursor.Branch postfix) {
         if (measuringMode) {
             // Measurement only needs the width; just emit primary + postOps in order.
-            for (var child : postfix.children().toList()) {
+            for (var child : postfix.childList()) {
                 printNode(child);
             }
 
             return;
         }
 
-        var kids = postfix.children().toList();
+        var kids = postfix.childList();
         Cursor primary = null;
         var postOps = new ArrayList<Cursor>();
 
@@ -1780,7 +1780,7 @@ final class FlowPrinter {
         while (cur != null) {
             Cursor primaryChild = null;
 
-            for (var child : cur.children().toList()) {
+            for (var child : cur.childList()) {
                 if (child.kindIs(RuleKind.PRIMARY)) {
                     primaryChild = child;
                 } else if (child.kindIs(RuleKind.POST_OP) && isDotMethodPostOp(child)) {
@@ -2573,7 +2573,7 @@ final class FlowPrinter {
             return;
         }
 
-        var kids = additive.children().toList();
+        var kids = additive.childList();
         // alignCol = currentColumn - 1 so that the `+` lands one column LEFT of the
         // first operand (the goldens align `+` under the first operand's quote, but the
         // operand itself sits one column to the right because of the trailing space

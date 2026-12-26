@@ -157,24 +157,23 @@ These rules run locally on every node. There's no central controller that become
 
 ### Rolling Updates Without Drama
 
-Deploying a new version of a slice follows a two-stage model:
-
-**Stage 1: Deploy** -- New version instances start up with 0% traffic. The cluster verifies they're healthy before proceeding.
-
-**Stage 2: Route** -- Traffic shifts gradually according to your configured ratio. You might start at 10% to the new version, watch metrics, then shift to 50%, then 100%.
+Deploying a new version of a slice starts a rollout: the new instances come up beside the old ones, and you decide when the rollout ends.
 
 ```bash
 # Deploy new version with rolling strategy
 aether deploy org.example:order-service:1.1.0 --rolling
 
-# Advance to next traffic stage
+# Record the new version as 100 %
 aether deploy promote <id>
 
-# If something goes wrong, one command to roll back
+# Keep the new version
+aether deploy complete <id>
+
+# Or, instead of completing, roll back with one command
 aether deploy rollback <id>
 ```
 
-The routing is weighted at the request level, not the connection level. If 25% of traffic goes to the new version and you see elevated error rates, you haven't broken anything--75% of users are still hitting the stable version. Roll back instantly without any deployment ceremony.
+Rollouts do not split traffic by percentage yet. The new version does real work as soon as its instances are up, so both versions must be safe to run together, and watching its error rate is up to you. See [what a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 The cluster tracks update state through consensus, so even if the node you're running commands from fails mid-update, another node can continue the process. No orphaned deployments, no inconsistent states.
 
@@ -275,7 +274,7 @@ We've built a comprehensive testing infrastructure: **80 end-to-end tests across
 
 - **Cluster formation**: Bootstrap, quorum establishment, leader election
 - **Slice deployment**: Deploy, scale, undeploy, blueprint management
-- **Rolling updates**: Two-stage updates, traffic shifting, rollback
+- **Rolling updates**: Rollout start, promote, rollback
 - **Node failures**: Various failure modes and recovery scenarios
 - **Chaos scenarios**: Network partitions, node crashes, cascade failures
 - **Management API**: All endpoints tested under realistic conditions
@@ -284,7 +283,7 @@ We've built a comprehensive testing infrastructure: **80 end-to-end tests across
 
 The codebase handles edge cases that only emerge in distributed systems--leader failover, quorum loss, state recovery after crashes, concurrent modifications, and more.
 
-We've implemented unified deployment strategies with weighted traffic shifting--deploy a new version via canary, blue-green, or rolling strategy, gradually shift traffic from 0% to 100%, roll back with one command if something goes wrong. Zero-downtime deployments are built into the runtime, not bolted on.
+We've implemented unified deployment strategies--deploy a new version via canary, blue-green, or rolling strategy, run it beside the old one, and roll back with one command if something goes wrong. Percentage-based traffic splitting is not there yet.
 
 We've built observability from the ground up: per-method invocation metrics with latency histograms, Prometheus-compatible endpoints, configurable alert thresholds, and WebSocket live feeds. You don't need to integrate external monitoring--it's already there.
 

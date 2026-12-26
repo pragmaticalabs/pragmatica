@@ -9,6 +9,8 @@ import org.pragmatica.jbct.lint.cst.RootResolver.ModeSource;
 import org.pragmatica.jbct.score.ScoreResult;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
+import org.pragmatica.lang.Verify;
+import org.pragmatica.lang.Verify.Is;
 
 import static org.pragmatica.lang.Option.none;
 import static org.pragmatica.lang.Option.some;
@@ -57,6 +59,31 @@ public sealed interface RunOutcome permits RunOutcome.unused {
         }
     }
 
+    /// How many files of a run are acted on at the same time, at least one. A run that writes files ignores it and stays on
+    /// one thread.
+    record Threads(int count) {
+        /// The most a run takes unasked (#4336): twice as many saved 6 of 29 seconds over 9,000 files and took twice the
+        /// processors from whatever else the host runs.
+        private static final int DEFAULT_LIMIT = 4;
+
+        /// `flag` is the option that carried `count`, quoted when it is refused.
+        public static Result<Threads> threads(int count, String flag) {
+            return Verify.ensure(count,
+                                 Is::greaterThanOrEqualTo,
+                                 1,
+                                 LintRunError.ThreadsBelowOne.threadsBelowOne(flag, count))
+                         .map(Threads::new);
+        }
+
+        public static Threads byDefault() {
+            return defaultFor(Runtime.getRuntime().availableProcessors());
+        }
+
+        static Threads defaultFor(int processors) {
+            return new Threads(Math.min(DEFAULT_LIMIT, processors));
+        }
+    }
+
     /// The Maven module facts the sentences need; `testsOption` is the `jbct.includeTests` name for the empty-plan sentence.
     record MavenModule(String artifactId, Path sourceDirectory, Path testSourceDirectory, String testsOption) {
         public static MavenModule mavenModule(String artifactId,
@@ -75,7 +102,8 @@ public sealed interface RunOutcome permits RunOutcome.unused {
                       FormatAction format,
                       boolean failBeforeFormat,
                       Option<DensityLimit> maxDensity,
-                      Option<MavenModule> module) {
+                      Option<MavenModule> module,
+                      Threads threads) {
         public Invocation {
             format = command == Command.FORMAT
                      ? format
@@ -114,7 +142,17 @@ public sealed interface RunOutcome permits RunOutcome.unused {
         }
 
         public Invocation withModule(MavenModule mavenModule) {
-            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, some(mavenModule));
+            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, some(mavenModule), threads);
+        }
+
+        /// The threads `count` asks for, or the default when it is absent; refused below one, naming `flag`.
+        public Result<Invocation> withThreads(Option<Integer> count, String flag) {
+            return count.fold(() -> success(this),
+                              asked -> Threads.threads(asked, flag).map(this::withThreads));
+        }
+
+        public Invocation withThreads(Threads asked) {
+            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, module, asked);
         }
 
         /// The asked activities of this invocation.
@@ -134,7 +172,7 @@ public sealed interface RunOutcome permits RunOutcome.unused {
                                              FormatAction format,
                                              boolean failBeforeFormat,
                                              Option<DensityLimit> maxDensity) {
-            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, none());
+            return new Invocation(command, surface, format, failBeforeFormat, maxDensity, none(), Threads.byDefault());
         }
     }
 
@@ -162,6 +200,14 @@ public sealed interface RunOutcome permits RunOutcome.unused {
     record ReadFailed(String message) implements LintOutcome, FormatOutcome {
         public static ReadFailed readFailed(String message) {
             return new ReadFailed(message);
+        }
+    }
+
+    /// jbct itself failed on this file, with an exception or a stack overflow; the message says so and names the rule
+    /// when one was running (#4392).
+    record Crashed(String message) implements LintOutcome, FormatOutcome {
+        public static Crashed crashed(String message) {
+            return new Crashed(message);
         }
     }
 
@@ -379,9 +425,9 @@ public sealed interface RunOutcome permits RunOutcome.unused {
                          .or(0);
         }
 
-        /// False exactly when the verdict is INCOMPLETE or NOTHING_COLLECTED.
+        /// False exactly when the verdict is INCOMPLETE, CRASHED or NOTHING_COLLECTED.
         public boolean executionSuccessful() {
-            return verdict.kind() != Kind.INCOMPLETE && verdict.kind() != Kind.NOTHING_COLLECTED;
+            return verdict.kind() == Kind.CLEAN || verdict.kind() == Kind.FINDINGS;
         }
 
         /// The SARIF notification level: `error` when the execution was not successful, `note` when it was.
@@ -436,7 +482,10 @@ public sealed interface RunOutcome permits RunOutcome.unused {
             return switch (file.lint()) {
                 case ReadFailed read -> some(Unanalysed.unanalysed(file.file(), read.message()));
                 case ParseFailed parse -> some(Unanalysed.unanalysed(file.file(), parse.message()));
-                default -> none();
+                case Crashed crash -> some(Unanalysed.unanalysed(file.file(), crash.message()));
+                default -> file.format() instanceof Crashed(var message)
+                           ? some(Unanalysed.unanalysed(file.file(), message))
+                           : none();
             };
         }
     }
@@ -489,16 +538,18 @@ public sealed interface RunOutcome permits RunOutcome.unused {
         }
     }
 
-    /// How the run ended, ordered: CLEAN < FINDINGS < INCOMPLETE; NOTHING_COLLECTED when the plan holds no file.
+    /// How the run ended, ordered: CLEAN < FINDINGS < INCOMPLETE < CRASHED (jbct itself failed on a file,
+    /// #4392); NOTHING_COLLECTED when the plan holds no file.
     enum Kind {
         CLEAN,
         FINDINGS,
         INCOMPLETE,
-        NOTHING_COLLECTED
+        NOTHING_COLLECTED,
+        CRASHED
     }
 
     /// The verdict of a run: a function of the tallies, the plan and the invocation; `failure` is the sentence a
-    /// build failure carries, present for FINDINGS and INCOMPLETE.
+    /// build failure carries, present for FINDINGS, INCOMPLETE and CRASHED.
     record Verdict(Kind kind, Option<String> failure) {
         public static Verdict clean() {
             return new Verdict(Kind.CLEAN, none());
@@ -510,6 +561,10 @@ public sealed interface RunOutcome permits RunOutcome.unused {
 
         public static Verdict incomplete(String failure) {
             return new Verdict(Kind.INCOMPLETE, some(failure));
+        }
+
+        public static Verdict crashed(String failure) {
+            return new Verdict(Kind.CRASHED, some(failure));
         }
 
         public static Verdict nothingCollected() {

@@ -23,9 +23,8 @@ package org.pragmatica.cluster.state.kvstore;
 ///
 /// **The write sites' obligation.** Every producer of a fenced value must derive it from the
 /// CURRENT committed value and bump the version by exactly one (`configVersion + 1` style). A
-/// rejected write mutates nothing and emits NO notification; the applier's return value cannot be
-/// used to detect the rejection under batch merging (every submitter of a merged batch receives the
-/// full result list), so callers confirm by re-reading committed state after the apply resolves and
+/// rejected write mutates nothing and emits NO notification; the applier's return value does not
+/// report the rejection, so callers confirm by re-reading committed state after the apply resolves and
 /// checking that the change they asked for landed — see `ClusterTopologyManagerRecord` for the
 /// retry pattern.
 ///

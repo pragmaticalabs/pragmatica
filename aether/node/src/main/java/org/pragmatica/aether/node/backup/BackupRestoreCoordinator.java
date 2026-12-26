@@ -50,6 +50,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderKey;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
+import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.lang.Cause;
@@ -84,13 +85,18 @@ import static org.pragmatica.lang.Result.success;
 /// 4. **The KV already holds backed-up state** → commit `SKIPPED_EXISTING_STATE`. A live cluster is never
 ///    restored over; the backup's lineage gate (#1532) protects the remote instead.
 /// 5. **`[backup] restore = fresh`** → commit `FRESH`.
-/// 6. **Read the backup head**: none → `FRESH` (genesis follows); decodable → restore it; unreadable or
-///    unreachable → BLOCKED: one `BACKUP_RESTORE_BLOCKED` warning, retry with backoff capped at
+/// 6. **Read the backup head**: none → `FRESH` (genesis follows); decodable, with every value admissible → restore it; unreadable,
+///    unreachable or holding an inadmissible value → BLOCKED: one `BACKUP_RESTORE_BLOCKED` warning, retry with backoff capped at
 ///    [#MAX_BACKOFF], never a silent fresh boot and never a crash loop. The warning names the failed step and the exits, and
 ///    predicts neither (#3300): with no committed marker, fix what failed (the next retry reads the source again) or restart with
 ///    `[backup] restore = fresh`; once an `IN_PROGRESS` marker is committed, step 2 never reads `restore` again, so the restore
 ///    resumes once what the failed step names is readable again at the source, and if it cannot be repaired there a whole-cluster
 ///    cold start with `fresh` is the exit.
+///
+/// **An inadmissible value blocks the whole backup.** Every read by the restore, a resumed one included, judges the whole decoded document before anything is
+/// submitted: one [TransitionFenced] value with a [TransitionFenced#restoreRefusal] blocks the pass, so under a fresh decision nothing is
+/// installed and no marker is committed. The applier refuses such a value too; it judges one transaction at a time, so on its own it would
+/// leave the earlier chunks installed.
 ///
 /// **The restore.** Every git step runs on the backup worker ([KvBackupService#onWorker]), so a restore
 /// never races a flush on the same working tree. Entries are applied in `LeaderTransaction`s of at most
@@ -110,7 +116,6 @@ public final class BackupRestoreCoordinator {
     static final long CHUNK_BYTES = 8L * 1024 * 1024;
 
     private final NodeId self;
-    private final DeploymentEngine runningEngine;
     private final KVStore<AetherKey, AetherValue> kvStore;
     private final Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier;
     private final Option<Source> source;
@@ -181,6 +186,8 @@ public final class BackupRestoreCoordinator {
                 /// `git show` cannot tell a missing object from a git or IO failure, so neither is claimed.
                 COMMIT_UNREADABLE("commit unreadable: the backup document at the commit could not be read"),
                 DOCUMENT_UNDECODABLE("document undecodable: the backup document at the commit does not decode"),
+                /// The document decodes, but holds a value the applier refuses to install into an absent key.
+                VALUE_INADMISSIBLE("value inadmissible: the backup document holds values no restore may install"),
                 /// Read from the backup ref, not from the commit: `git log`, then each backup commit whose subject names no header.
                 HISTORY_UNREADABLE("history unreadable: the backup history reachable from the backup ref could not be read"),
                 INCARNATION_MISSING("incarnation missing: the backup holds no cluster incarnation");
@@ -281,7 +288,6 @@ public final class BackupRestoreCoordinator {
     }
 
     private BackupRestoreCoordinator(NodeId self,
-                                     DeploymentEngine runningEngine,
                                      KVStore<AetherKey, AetherValue> kvStore,
                                      Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                      Option<Source> source,
@@ -289,7 +295,6 @@ public final class BackupRestoreCoordinator {
                                      RetryScheduler scheduler,
                                      Predicate<Map.Entry<AetherKey, AetherValue>> preCheck) {
         this.self = self;
-        this.runningEngine = runningEngine;
         this.kvStore = kvStore;
         this.applier = applier;
         this.source = source;
@@ -302,13 +307,11 @@ public final class BackupRestoreCoordinator {
     /// is announced here, once, because its restore source is only the local repository of whichever node
     /// leads the cold start.
     public static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                                    DeploymentEngine runningEngine,
                                                                     KVStore<AetherKey, AetherValue> kvStore,
                                                                     Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                                     Option<Source> source,
                                                                     BackupWarning.Sink warnings) {
         var coordinator = new BackupRestoreCoordinator(self,
-                                                       runningEngine,
                                                        kvStore,
                                                        applier,
                                                        source,
@@ -327,14 +330,12 @@ public final class BackupRestoreCoordinator {
 
     /// Test factory with explicit warning sink and scheduler seams.
     static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                             DeploymentEngine runningEngine,
                                                              KVStore<AetherKey, AetherValue> kvStore,
                                                              Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                              Option<Source> source,
                                                              BackupWarning.Sink warnings,
                                                              RetryScheduler scheduler) {
         return backupRestoreCoordinator(self,
-                                        runningEngine,
                                         kvStore,
                                         applier,
                                         source,
@@ -345,14 +346,13 @@ public final class BackupRestoreCoordinator {
 
     /// Test factory with an explicit pre-check seam as well.
     static BackupRestoreCoordinator backupRestoreCoordinator(NodeId self,
-                                                             DeploymentEngine runningEngine,
                                                              KVStore<AetherKey, AetherValue> kvStore,
                                                              Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> applier,
                                                              Option<Source> source,
                                                              BackupWarning.Sink warnings,
                                                              RetryScheduler scheduler,
                                                              Predicate<Map.Entry<AetherKey, AetherValue>> preCheck) {
-        return new BackupRestoreCoordinator(self, runningEngine, kvStore, applier, source, warnings, scheduler, preCheck);
+        return new BackupRestoreCoordinator(self, kvStore, applier, source, warnings, scheduler, preCheck);
     }
 
     /// #3303 the restore pre-check, production judge: whether the applier would admit a normalised backed-up entry over the applied
@@ -472,8 +472,8 @@ public final class BackupRestoreCoordinator {
                       .filter(AetherValue.ClusterConfigValue.class::isInstance)
                       .map(AetherValue.ClusterConfigValue.class::cast)
                       .flatMap(AetherValue.ClusterConfigValue::tomlContent)
-                      .flatMap(toml -> ClusterBootstrapConfigParser.parse(toml).fold(_ -> Option.<org.pragmatica.aether.config.cluster.ClusterBootstrapConfig> none(),
-                                                                                     Option::some))
+                      .flatMap(toml -> ClusterBootstrapConfigParser.parseStored(toml).fold(_ -> Option.<org.pragmatica.aether.config.cluster.ClusterBootstrapConfig> none(),
+                                                                                           Option::some))
                       .map(config -> config.sources()
                                            .values()
                                            .stream()
@@ -605,6 +605,7 @@ public final class BackupRestoreCoordinator {
         return GitBackupRepository.required(service.repository().readFile(commit, GitBackupRepository.FILE))
                                   .mapError(RestoreError.Blocked.at(Step.COMMIT_UNREADABLE))
                                   .flatMap(text -> decoded(service, text))
+                                  .flatMap(BackupRestoreCoordinator::admissible)
                                   .flatMap(document -> loaded(service, commit, ref, document));
     }
 
@@ -612,6 +613,35 @@ public final class BackupRestoreCoordinator {
         return service.codec()
                       .decode(text)
                       .mapError(RestoreError.Blocked.at(Step.DOCUMENT_UNDECODABLE));
+    }
+
+    /// The document itself when it holds no value a restore may not install; otherwise the failure names every such entry with its reason.
+    private static Result<BackupDocument> admissible(BackupDocument document) {
+        var refusals = restoreRefusals(document);
+
+        return refusals.isEmpty()
+               ? success(document)
+               : RestoreError.Blocked.blocked(Step.VALUE_INADMISSIBLE,
+                                              Causes.cause(String.join("; ", refusals)))
+                                     .result();
+    }
+
+    private static List<String> restoreRefusals(BackupDocument document) {
+        return document.entries()
+                       .entrySet()
+                       .stream()
+                       .flatMap(entry -> restoreRefusal(entry).stream())
+                       .sorted()
+                       .toList();
+    }
+
+    private static Option<String> restoreRefusal(Map.Entry<AetherKey, AetherValue> entry) {
+        return Option.some(entry.getValue())
+                     .filter(TransitionFenced.class::isInstance)
+                     .map(TransitionFenced.class::cast)
+                     .flatMap(TransitionFenced::restoreRefusal)
+                     .map(reason -> entry.getKey()
+                                         .asString() + ": " + reason.message());
     }
 
     private static Result<Loaded> loaded(KvBackupService service, String commit, String ref, BackupDocument document) {
@@ -712,6 +742,9 @@ public final class BackupRestoreCoordinator {
     ///   checkpoints below it (the value is monotonic-fenced) and, once the new log passed it, seed the fold
     ///   from the OLD state and skip the new records. It stays in the backup document; [#entityCheckpointsNotRestored]
     ///   names what was withheld.
+    /// - [Streams.EntityCheckpointValue] → withheld. It carries its owner epoch, but a restore cannot judge it: whether it belongs to the
+    ///   log the fresh cluster runs is known only once the first epoch start of the present term is committed, which is after the restore
+    ///   (`StoredPosition#judge` answers "not judged" until then). It is named with the ones above.
     /// - [Streams.ConsumerGroupValue] at generation G → G+1 with every assignment removed (#4246). The assignments name
     ///   the old cluster's consumers, which a fresh cluster cannot vouch for (no member record covers a worker consumer),
     ///   and G is the token a client of the old cluster still holds: installed above G, the applier's token-equality arm
@@ -732,7 +765,7 @@ public final class BackupRestoreCoordinator {
             case DeploymentOutcomeValue outcome when outcome.status() == DeploymentOutcomeStatus.IN_PROGRESS -> Option.none();
             case SchemaVersionValue schema when schema.status() == SchemaStatus.MIGRATING -> Option.some(Map.entry(entry.getKey(),
                                                                                                                    schema.withStatus(SchemaStatus.PENDING)));
-            case EntityFoldCheckpointValue _ -> Option.none();
+            case EntityFoldCheckpointValue _, Streams.EntityCheckpointValue _ -> Option.none();
             case Streams.ConsumerGroupValue group -> Option.some(Map.entry(entry.getKey(), installed(group)));
             case Streams.CursorValue cursor when entry.getKey() instanceof AetherKey.Streams.CursorKey key -> underInstalledGroup(key,
                                                                                                                                   cursor,
@@ -775,10 +808,14 @@ public final class BackupRestoreCoordinator {
         return document.entries()
                        .keySet()
                        .stream()
-                       .filter(EntityCheckpointKey.class::isInstance)
+                       .filter(BackupRestoreCoordinator::isEntityCheckpoint)
                        .map(AetherKey::asString)
                        .sorted()
                        .toList();
+    }
+
+    private static boolean isEntityCheckpoint(AetherKey key) {
+        return key instanceof EntityCheckpointKey || key instanceof AetherKey.Streams.EntityCheckpointKey;
     }
 
     /// The cursors a restore of `document` withholds because the document holds no group for them (see [#normalised]), by key.
@@ -925,7 +962,7 @@ public final class BackupRestoreCoordinator {
 
     /// The marker of the engine this node runs, minted by this node now: what a genesis mint would have written.
     private Option<AetherValue> runningMarker() {
-        return Option.some(new DeploymentEngineValue(runningEngine, self, System.currentTimeMillis()));
+        return Option.some(new DeploymentEngineValue(DeploymentEngine.FSM2, self, System.currentTimeMillis()));
     }
 
     /// The marker mutation rides on [ClusterIncarnation#replaceCommands]' put transaction, which carries no guard of its own
@@ -1114,8 +1151,9 @@ public final class BackupRestoreCoordinator {
         if (cause instanceof RestoreError.Blocked blockedCause && !settled(decision) && announce(blockedCause, decision)) {
             // Also an OperatorWarning cluster event through the node's sink ([BackupWarning.Sink#operatorWarnings]).
             warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_BLOCKED,
-                                                      cause.message()
-                                                     + "; this cluster will not start fresh on its own, and writes to cluster state"
+                                                      "",
+                                                      cause,
+                                                      "; this cluster will not start fresh on its own, and writes to cluster state"
                                                      + " stay refused while the restore is blocked. " + incompatibleReleaseNote(blockedCause) + blockedAdvice(decision)));
         } else {
             LOG.debug("Backup restore: transient failure: {} — will retry", cause.message());
@@ -1126,7 +1164,7 @@ public final class BackupRestoreCoordinator {
 
     @Contract
     private void warnThenRetry(Cause cause) {
-        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, cause.message()));
+        warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED, "", cause, ""));
         scheduleRetry();
     }
 
@@ -1191,8 +1229,9 @@ public final class BackupRestoreCoordinator {
     private void warnRejected(Cause cause, boolean recorded) {
         closeBlocked("the backup restore is no longer blocked: the backup was read, and its restore stopped on a refusal (see backup-restore-rejected)");
         warnings.emit(BackupWarning.backupWarning(Code.BACKUP_RESTORE_REJECTED,
-                                                  cause.message()
-                                                 + "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
+                                                  "",
+                                                  cause,
+                                                  "; this build's restore refuses that entry the same way on every attempt, so the restore stops"
                                                  + " and is not retried, and writes to cluster state stay refused. " + markerNote(recorded)));
     }
 

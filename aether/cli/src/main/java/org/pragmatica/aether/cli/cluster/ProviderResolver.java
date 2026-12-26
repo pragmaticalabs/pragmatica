@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.config.BackupConfig;
 import org.pragmatica.aether.config.cluster.CloudCredentialSchema;
 import org.pragmatica.aether.config.cluster.NodeRole;
@@ -132,7 +133,7 @@ public final class ProviderResolver {
         var missing = new ArrayList<String>();
 
         for (var entry : handle.credentialEnvVars().entrySet()) {
-            var value = System.getenv(entry.getValue());
+            var value = CliEnvironment.variableOrNull(entry.getValue());
 
             if (value == null || value.isBlank()) {
                 missing.add(entry.getValue());
@@ -199,7 +200,7 @@ public final class ProviderResolver {
 
         return override != null
                ? override.apply(name)
-               : System.getenv(name);
+               : CliEnvironment.variableOrNull(name);
     }
 
     private static Result<EnvironmentIntegrationFactory> lookupFactory(String providerName) {
@@ -354,20 +355,6 @@ public final class ProviderResolver {
     /// without it every node the provider starts boots the one default image, whatever the profile and the cluster version say.
     public static Result<ComputeProvider> resolveDockerCompute(SourceProfile source, Option<String> image) {
         return lookupFactory("docker").flatMap(factory -> factory.create(dockerCloudConfig(dockerCompute(source, image))))
-                            .flatMap(ProviderResolver::extractCompute);
-    }
-
-    /// The provider for a WAVE add: scoped to the apply's cluster. A scope-less Docker provider refuses to list or
-    /// terminate ("no cluster scope known") unless the host exports AETHER_CLUSTER_NAME, and the wave does both (the
-    /// label check after the create, the terminate of an unrecorded container).
-    static Result<ComputeProvider> resolveDockerComputeForCluster(SourceProfile source,
-                                                                  Option<String> image,
-                                                                  ClusterName cluster) {
-        var compute = new HashMap<>(dockerCompute(source, image));
-
-        compute.put("cluster_name", cluster.value());
-
-        return lookupFactory("docker").flatMap(factory -> factory.create(dockerCloudConfig(Map.copyOf(compute))))
                             .flatMap(ProviderResolver::extractCompute);
     }
 

@@ -8,8 +8,6 @@ import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.deployment.cluster.fsm2.Schemas;
 import org.pragmatica.aether.slice.SliceState;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
-import org.pragmatica.aether.slice.blueprint.BlueprintParser;
-import org.pragmatica.aether.slice.blueprint.DeploymentConfig;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -52,8 +50,7 @@ public interface SchemaHold {
     /// slice owned by a `schema_required = false` blueprint could be reported held even though the
     /// gate itself never blocked it. `resolveDeclaredSchemaRequired` is a pure function of the shared
     /// [KVStore], so both call sites now go through this one static method instead of diverging.
-    /// Returns [Option#empty()] when nothing could be resolved (missing blueprint entry,
-    /// resourcesConfig, or unparsable/incomplete resources.toml) — the caller decides how to log
+    /// Returns [Option#empty()] when there is no blueprint entry — the caller decides how to log
     /// that and what to default to; see [#resolveSchemaRequired(KVStore, BlueprintId)] and
     /// `Active#resolveSchemaRequired(BlueprintId)`.
     static Option<Boolean> resolveDeclaredSchemaRequired(KVStore<AetherKey, AetherValue> kvStore,
@@ -63,11 +60,8 @@ public interface SchemaHold {
         return kvStore.get(blueprintKey)
                       .filter(AppBlueprintValue.class::isInstance)
                       .map(AppBlueprintValue.class::cast)
-                      .flatMap(value -> value.blueprint()
-                                             .resourcesConfig())
-                      .flatMap(toml -> BlueprintParser.parse(toml).option())
-                      .flatMap(org.pragmatica.aether.slice.blueprint.Blueprint::deploymentConfig)
-                      .map(DeploymentConfig::schemaRequired);
+                      .map(value -> value.blueprint()
+                                         .schemaRequired());
     }
 
     /// Deliberately silent, unlike `Active#resolveSchemaRequired(BlueprintId)`: this is invoked once

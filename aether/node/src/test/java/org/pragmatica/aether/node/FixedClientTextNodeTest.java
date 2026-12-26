@@ -30,6 +30,9 @@ class FixedClientTextNodeTest {
         return stream(Stream.of(named("BackupPreflight.GitUnavailable", new BackupPreflight.GitUnavailable(SENTINEL, "[backup] git cannot be run (" + SENTINEL + ")")),
                                 named("RepositoryError.NotInStore", new BuiltinRepository.RepositoryError.NotInStore(SENTINEL)),
                                 named("StorageIdentityError.Malformed", new StorageIdentityError.Malformed(Path.of("id"), Causes.cause(SENTINEL), "bad id (" + SENTINEL + ")")),
+                                named("StorageIdentityError.Unavailable", new StorageIdentityError.Unavailable(Path.of("volume"), Causes.cause(SENTINEL), "no volume (" + SENTINEL + ")")),
+                                named("StorageIdentityError.Unreadable", new StorageIdentityError.Unreadable(Path.of("volume"), Causes.cause(SENTINEL), "no volume (" + SENTINEL + ")")),
+                                named("StorageIdentityError.WalDirectoryMissing", new StorageIdentityError.WalDirectoryMissing(Path.of("volume"), Causes.cause(SENTINEL), "no volume (" + SENTINEL + ")")),
                                 named("StorageFactory.StreamDiskTierUnavailable", StorageFactory.StreamDiskTierUnavailable.streamDiskTierUnavailable(Path.of("segments"), SENTINEL))),
                       FixedClientTextNodeTest::assertHidesSentinel);
     }

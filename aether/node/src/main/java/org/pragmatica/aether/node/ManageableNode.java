@@ -34,6 +34,7 @@ import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.artifact.ArtifactMetricsCollector;
 import org.pragmatica.aether.metrics.deployment.DeploymentMetricsCollector;
 import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector;
+import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.artifact.MavenProtocolHandler;
 import org.pragmatica.aether.slice.SliceStore;
@@ -51,11 +52,12 @@ import org.pragmatica.aether.stream.StreamWriteRouter;
 import org.pragmatica.aether.stream.segment.SegmentIndex;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupCoordinator;
 import org.pragmatica.aether.stream.consumer.ConsumerGroupRegistry;
-import org.pragmatica.aether.update.AbTestManager;
 import org.pragmatica.aether.update.DeploymentManager;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.consensus.ConsensusError;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.consensus.rabia.CorrelationId;
 import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.consensus.topology.TopologyManager;
 import org.pragmatica.dht.DHTClient;
@@ -167,7 +169,6 @@ public interface ManageableNode {
     Epoch currentGenerationEpoch();
     InvocationMetricsCollector invocationMetrics();
     DeploymentManager deploymentManager();
-    AbTestManager abTestManager();
     AppHttpServer appHttpServer();
     HttpRouteRegistry httpRouteRegistry();
     ComprehensiveSnapshotCollector snapshotCollector();
@@ -223,6 +224,12 @@ public interface ManageableNode {
     org.pragmatica.aether.slice.stream.StreamNamespacesService streamNamespacesService();
     Fn1<Result<NodeId>, TaskGroup> taskGroupOwnerResolver();
     Map<String, StorageFactory.StorageSetup> storageSetups();
+
+    /// The resources this node's slices have open and what the last checks found (#3943); empty for a node that checks none.
+    /// A status carries the cause of a failure, which can name hosts and users: nothing served without authentication shows it.
+    default List<ResourceHealthStatus> resourceHealth() {
+        return List.of();
+    }
 
     /// What the storage maintenance tick has done on this node (#800); never run for a node without the driver.
     default StorageMaintenanceProgress storageMaintenanceProgress() {
@@ -310,6 +317,12 @@ public interface ManageableNode {
     boolean isReady();
     Option<NodeId> leader();
     <R> Promise<List<R>> apply(List<KVCommand<AetherKey>> commands);
+
+    /// As [org.pragmatica.cluster.node.ClusterNode#apply(CorrelationId, List)]: refused unless the node carries the id.
+    default <R> Promise<List<R>> apply(CorrelationId submissionId, List<KVCommand<AetherKey>> commands) {
+        return new ConsensusError.SubmissionIdUnsupported(getClass().getName()).promise();
+    }
+
     /// #543: `SchemaRoutes` needs the orchestrator itself — not just KV read/write — for undo and
     /// baseline to run through the same artifact-resolution, single-flight fence, and
     /// `AetherSchemaManager` call path forward migrate already uses, instead of writing a status

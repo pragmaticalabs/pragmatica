@@ -22,6 +22,7 @@ import org.pragmatica.aether.metrics.MinuteAggregate;
 import org.pragmatica.aether.api.BuildInfo;
 import org.pragmatica.aether.api.ClusterEvent;
 import org.pragmatica.aether.api.ClusterEventFilter;
+import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.ManagementApiResponses.CertificateStatusResponse;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterEventView;
 import org.pragmatica.aether.api.ManagementApiResponses.ClusterInfo;
@@ -48,9 +49,12 @@ import org.pragmatica.aether.http.handler.security.SecurityContext;
 import org.pragmatica.aether.http.handler.security.SecurityContextHolder;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.deployment.generation.BootstrapModule;
+import org.pragmatica.aether.node.ClusterIncarnation;
 import org.pragmatica.aether.node.ManageableNode;
 import org.pragmatica.aether.node.StorageFactory;
+import org.pragmatica.aether.node.backup.RestoreGate;
 import org.pragmatica.aether.node.lifecycle.NodeState;
+import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
@@ -62,11 +66,16 @@ import org.pragmatica.http.routing.PathParameter;
 import org.pragmatica.http.routing.QueryParameter;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.parse.DateTime;
 import org.pragmatica.lang.utils.Causes;
+
+import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.Result.success;
 
 
 public final class StatusRoutes implements RouteSource {
@@ -78,6 +87,8 @@ public final class StatusRoutes implements RouteSource {
     /// (mirrors `org.pragmatica.consensus.net.NodeInfo.LABEL_ROLE`; referenced by literal to avoid
     /// a type-name clash with the `ManagementApiResponses.NodeInfo` wire record imported here).
     private static final String ROLE_LABEL = "role";
+
+    private static final Cause INVALID_SINCE = ManagementServerError.InvalidRequest.literal("Invalid 'since' query parameter: expected an ISO-8601 instant such as 2024-01-15T10:30:00Z or 2024-01-15T12:30:00+02:00 (URL-encode '+' as %2B)");
 
     private final Supplier<ManageableNode> nodeSupplier;
     private final Supplier<AppHttpServer> appHttpServerSupplier;
@@ -117,8 +128,7 @@ public final class StatusRoutes implements RouteSource {
                                          .to(__ -> Promise.success(buildReadinessResponse()))
                                          .asJson(),
                          ManagementRoutes.<List<ClusterEventView>> route(ManagementRoute.EVENTS)
-                                         .withQuery(QueryParameter.aLong("sinceEpoch"),
-                                                    QueryParameter.aLong("sinceSeq"),
+                                         .withQuery(QueryParameter.aString("since"),
                                                     QueryParameter.aString("code"),
                                                     QueryParameter.aString("severity"))
                                          .to(this::buildEventsResponse)
@@ -137,33 +147,37 @@ public final class StatusRoutes implements RouteSource {
     }
 
     /// #1631: the `code`/`severity` filter is parsed first, so an unknown severity answers 400 before any read, and is
-    /// applied to whatever the cursor selected.
-    private Promise<List<ClusterEventView>> buildEventsResponse(Option<Long> sinceEpochParam,
-                                                                Option<Long> sinceSeqParam,
+    /// applied to whatever `since` selected.
+    private Promise<List<ClusterEventView>> buildEventsResponse(Option<String> sinceParam,
                                                                 Option<String> codeParam,
                                                                 Option<String> severityParam) {
         return ClusterEventFilter.clusterEventFilter(codeParam, severityParam)
                                  .async()
-                                 .mapWith(__ -> selectEvents(sinceEpochParam, sinceSeqParam),
+                                 .mapWith(__ -> selectEvents(sinceParam),
                                           ClusterEventFilter::apply)
                                  .map(StatusRoutes::toEventViews);
     }
 
-    private Promise<List<ClusterEvent>> selectEvents(Option<Long> sinceEpochParam, Option<Long> sinceSeqParam) {
+    /// #3733: `since` is parsed before the node is asked for events, so an unparsable value answers 400 with no read.
+    private Promise<List<ClusterEvent>> selectEvents(Option<String> sinceParam) {
+        return parseSince(sinceParam).async()
+                         .flatMap(this::eventsSelectedBy);
+    }
+
+    private Promise<List<ClusterEvent>> eventsSelectedBy(Option<Instant> since) {
         var aggregator = nodeSupplier.get().eventAggregator();
 
-        if (sinceEpochParam.isEmpty() && sinceSeqParam.isEmpty()) {
-            return aggregator.events();
-        }
-        // BEHAVIOR CHANGE (review C5): the `since` cursor is now an Instant in the namespace-stream
-        // events API. The legacy `?sinceSeq=` cursor (an opaque sequence number in rc1) is remapped
-        // here by reinterpreting its value as epoch-millis — so an existing caller passing a small
-        // sequence number now gets events since ~the Unix epoch instead of since that sequence
-        // position. rc1 callers rarely passed sinceEpoch alone; operators should migrate to ISO-8601
-        // timestamps. See CHANGELOG.
-        var sinceMillis = sinceSeqParam.fold(() -> 0L, seq -> seq);
+        return since.fold(aggregator::events, aggregator::eventsSince);
+    }
 
-        return aggregator.eventsSince(Instant.ofEpochMilli(sinceMillis));
+    private static Result<Option<Instant>> parseSince(Option<String> raw) {
+        return raw.fold(() -> success(none()), StatusRoutes::parseInstant);
+    }
+
+    private static Result<Option<Instant>> parseInstant(String raw) {
+        return DateTime.parseInstant(raw)
+                       .mapError(_ -> INVALID_SINCE)
+                       .map(Option::some);
     }
 
     /// Project the sealed {@link ClusterEvent} list onto the self-describing
@@ -551,7 +565,10 @@ public final class StatusRoutes implements RouteSource {
         var ownerEpoch = buildOwnerEpochHealth(node);
 
         components.add(ownerEpoch);
-        var ready = state.isReady() && "UP".equals(ownerEpoch.status());
+        var resources = resourcesHealth(node.resourceHealth());
+
+        components.add(resources);
+        var ready = state.isReady() && "UP".equals(ownerEpoch.status()) && !"DOWN".equals(resources.status());
         var status = ready
                      ? "UP"
                      : "DOWN";
@@ -559,11 +576,61 @@ public final class StatusRoutes implements RouteSource {
         return new ReadinessResponse(status, nodeId, state.name(), ready, List.copyOf(components));
     }
 
+    /// #3943: the resources the slices of this node have open. DOWN, and so 503, while a resource that a section marks
+    /// `health = "required"` is unhealthy; DEGRADED, which leaves the node ready, while only others are. This changes the
+    /// answer of the probe and nothing else of the node: a shared database is unhealthy on every node at once.
+    ///
+    /// The probe is answered without authentication and the cause of a failure can name hosts and users, so the detail is
+    /// built from the section, the type, the requirement, the state and its start, and never from the cause.
+    static ComponentHealth resourcesHealth(List<ResourceHealthStatus> resources) {
+        return new ComponentHealth("resources", resourcesStatus(resources), resourcesDetail(resources));
+    }
+
+    private static String resourcesStatus(List<ResourceHealthStatus> resources) {
+        var unhealthy = resources.stream().filter(StatusRoutes::isUnhealthy).toList();
+
+        if (unhealthy.isEmpty()) {
+            return "UP";
+        }
+
+        return unhealthy.stream()
+                        .anyMatch(ResourceHealthStatus::required)
+               ? "DOWN"
+               : "DEGRADED";
+    }
+
+    private static boolean isUnhealthy(ResourceHealthStatus resource) {
+        return resource.state() == ResourceHealthStatus.State.UNHEALTHY;
+    }
+
+    private static String resourcesDetail(List<ResourceHealthStatus> resources) {
+        return resources.isEmpty()
+               ? "No open resources"
+               : resources.stream()
+                          .map(StatusRoutes::resourceDetail)
+                          .collect(Collectors.joining("; "));
+    }
+
+    private static String resourceDetail(ResourceHealthStatus resource) {
+        return "%s (%s, %s): %s since %s".formatted(resource.section(),
+                                                    resource.type(),
+                                                    resource.required()
+                                                    ? "required"
+                                                    : "warn",
+                                                    resource.state(),
+                                                    resource.since());
+    }
+
     /// #2535: a DHT put is stamped with this node's applied owner epoch, which is ZERO until the committed ownership
     /// record has been applied here. Replicas that already applied it refuse a ZERO-stamped put ("1 refused by owner-epoch
     /// fences"), so a node answering ready before it applied the record took traffic whose DHT writes (stream publishes,
     /// checkpoint saves) failed. The node is ready for traffic only once the record is applied; a node without a DHT has
     /// nothing to fence.
+    ///
+    /// #4585: a record minted provisionally (before the incarnation commit) does not count once the incarnation is
+    /// committed or due (the restore decision is terminal, so the leader mints it): its rewrite is coming, and a put stamped
+    /// before the rewrite applies and checked after it is refused. With neither (no restore decision yet, or a restore still
+    /// in progress) the provisional record counts and the node is ready.
     private static ComponentHealth buildOwnerEpochHealth(ManageableNode node) {
         return ownerEpochHealth(node.dhtNode().isPresent(),
                                 () -> appliedOwnerEpoch(node));
@@ -573,7 +640,13 @@ public final class StatusRoutes implements RouteSource {
         return node.kvStore()
                    .getTyped(DhtPartitionOwnershipKey.dhtPartitionOwnershipKey(BootstrapModule.CORE_PARTITION_ID),
                              DhtPartitionOwnershipValue.class)
-                   .map(DhtPartitionOwnershipValue::ownerEpoch);
+                   .map(DhtPartitionOwnershipValue::ownerEpoch)
+                   .filter(epoch -> !awaitsRewrite(epoch, node));
+    }
+
+    private static boolean awaitsRewrite(Epoch epoch, ManageableNode node) {
+        return epoch.mintable()
+                    .isFailure() && (ClusterIncarnation.current(node.kvStore()) != ClusterIncarnation.NONE || RestoreGate.isOpen(node.kvStore()));
     }
 
     /// `appliedEpoch` is the owner epoch applied here, empty until the ownership record is; read only when the node runs a DHT.
@@ -586,7 +659,7 @@ public final class StatusRoutes implements RouteSource {
                                    : "DOWN",
                                    applied
                                    ? "DHT owner epoch applied, or no DHT on this node"
-                                   : "Awaiting the committed DHT ownership record: puts stamped with epoch ZERO are refused by replicas that applied it");
+                                   : "Awaiting the committed DHT ownership record of this cluster incarnation: puts stamped with an older owner epoch are refused by replicas that applied it");
     }
 
     private static boolean isNotZero(Epoch epoch) {

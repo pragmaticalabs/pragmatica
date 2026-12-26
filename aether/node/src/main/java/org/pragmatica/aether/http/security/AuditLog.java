@@ -34,25 +34,12 @@ public final class AuditLog {
         AUDIT.warn("WS_AUTH_FAILURE sessionId={} reason={}", sessionId, reason);
     }
 
-    public static void deploymentStart(String type, String id, String artifact, String oldVersion, String newVersion) {
-        AUDIT.info("DEPLOY_START type={} id={} artifact={} oldVersion={} newVersion={}",
-                   type,
-                   id,
-                   artifact,
-                   oldVersion,
-                   newVersion);
-    }
-
     public static void deploymentPromote(String type, String id, String artifact, String routing) {
         AUDIT.info("DEPLOY_PROMOTE type={} id={} artifact={} routing={}", type, id, artifact, routing);
     }
 
     public static void deploymentRollback(String type, String id, String artifact, String reason) {
         AUDIT.warn("DEPLOY_ROLLBACK type={} id={} artifact={} reason={}", type, id, artifact, reason);
-    }
-
-    public static void deploymentComplete(String type, String id, String artifact) {
-        AUDIT.info("DEPLOY_COMPLETE type={} id={} artifact={}", type, id, artifact);
     }
 
     public static void deploymentAutoRollback(String type, String id, String artifact, String verdict) {
@@ -81,14 +68,6 @@ public final class AuditLog {
 
     public static void blueprintDeleted(String blueprintId) {
         AUDIT.info("BLUEPRINT_DELETED blueprintId={}", blueprintId);
-    }
-
-    /// #217: an operator baselined over a migration that was in flight, overriding the route's refusal.
-    public static void schemaBaselineForced(String datasource, int version, String overriddenStatus) {
-        AUDIT.warn("SCHEMA_BASELINE_FORCED datasource={} version={} overriddenStatus={}",
-                   datasource,
-                   version,
-                   overriddenStatus);
     }
 
     public static void schemaManualRetry(String datasource) {

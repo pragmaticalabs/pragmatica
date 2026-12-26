@@ -44,6 +44,7 @@ import org.pragmatica.lang.utils.Causes;
 public sealed interface Placement {
     /// Step 3: every committed target, in base order.
     static ClusterModel run(ClusterModel m, Ctx ctx) {
+        Rebalance.forgetReplaced(m);
         m.targets.entries()
                  .stream()
                  .sorted(Comparator.comparing(entry -> entry.getKey()
@@ -245,8 +246,9 @@ public sealed interface Placement {
         var eligible = Set.copyOf(audience);
         var desired = target.targetInstances();
         var placed = placedOn(m, artifact, eligible);
+        var held = Holds.heldSlots(m, ctx, artifact) + heldByPendingCores(m, ctx, artifact);
 
-        scaleToDesired(m, ctx, artifact, target, audience, placed);
+        scaleToDesired(m, ctx, artifact, target, audience, placed, held);
 
         return balance(m,
                        ctx,
@@ -254,6 +256,7 @@ public sealed interface Placement {
                        policy,
                        audience,
                        placed.size(),
+                       held,
                        desired,
                        retireDisplaced(m, artifact, eligible, desired));
     }
@@ -267,20 +270,27 @@ public sealed interface Placement {
                    .toList();
     }
 
+    /// A held slot counts as missing and gets no goal: only what is missing beyond the held slots is placed. `held` is the slots of dead workers
+    /// ([Holds], #3374) plus those of pending cores ([#heldByPendingCores], #4509).
     private static ClusterModel scaleToDesired(ClusterModel m,
                                                Ctx ctx,
                                                Artifact artifact,
                                                SliceTargetValue target,
                                                List<NodeId> audience,
-                                               List<SlicePair> placed) {
+                                               List<SlicePair> placed,
+                                               int held) {
         var desired = target.targetInstances();
+
+        if (isWaitingForHeld(placed.size(), held, desired)) {
+            return m;
+        }
 
         if (placed.size() < desired) {
             return scaleUp(m,
                            ctx,
                            artifact,
                            audience,
-                           desired - placed.size(),
+                           desired - placed.size() - held,
                            adjustment(artifact, placed.size(), desired));
         }
 
@@ -293,15 +303,55 @@ public sealed interface Placement {
                : m;
     }
 
-    /// A count that differs from the target is reported and resets the imbalance clock; a matching one may be levelled.
+    /// Everything that is missing is held.
+    private static boolean isWaitingForHeld(int placed, int held, int desired) {
+        return placed < desired && placed + held >= desired;
+    }
+
+    /// #4509: the live instances on cores whose join is still open ([Liveness#isPending]). They are not placed, but a scale-up leaves their share
+    /// free: a replacement placed now would make the instance a stray once its core answers. The hold ends with the core's answer, the end of its
+    /// join window or its removal. A core that drains holds nothing: it accepts no new work and exits, so its share is placed on a ready peer at
+    /// once. Only the scale-up and its report read it.
+    /// A slot is held once: an id that died as a worker and is listed again as a core is a pending core whose row is still the dead worker's, and
+    /// that slot is already counted by [Holds#heldSlots].
+    private static int heldByPendingCores(ClusterModel m, Ctx ctx, Artifact artifact) {
+        return (int) Idx.members(m.observedByArtifact, artifact)
+                        .toList()
+                        .stream()
+                        .filter(node -> isPendingCore(m, node) && !Holds.holds(m, ctx, node, artifact))
+                        .flatMap(node -> Rows.current(m,
+                                                      SlicePair.slicePair(node, artifact))
+                                             .stream())
+                        .filter(row -> Rows.isLive(row.state()))
+                        .count();
+    }
+
+    private static boolean isPendingCore(ClusterModel m, NodeId node) {
+        return m.seams.countedCores()
+                      .contains(node)
+               && m.departed.contains(node)
+               && !m.seams.draining()
+                          .contains(node)
+               && Liveness.isPending(m, node);
+    }
+
+    /// A count that differs from the target is reported and resets the imbalance clock; a matching one may be levelled. Nothing is adjusted,
+    /// and nothing reported, while everything missing is held.
     private static ClusterModel balance(ClusterModel m,
                                         Ctx ctx,
                                         Artifact artifact,
                                         PlacementPolicy policy,
                                         List<NodeId> audience,
                                         int placed,
+                                        int held,
                                         int desired,
                                         boolean displaced) {
+        if (isWaitingForHeld(placed, held, desired)) {
+            m.imbalancedTicks = m.imbalancedTicks.remove(artifact);
+
+            return m;
+        }
+
         if (placed != desired) {
             adjusted(m, ctx, artifact, placed, desired);
             m.imbalancedTicks = m.imbalancedTicks.remove(artifact);
@@ -333,9 +383,19 @@ public sealed interface Placement {
 
     /// Allocatable cores: counted, ready and not draining (B-034, B-035), and counting (not departed, not departing).
     static List<NodeId> cores(ClusterModel m) {
+        return readyOf(m, countedCores(m));
+    }
+
+    private static List<NodeId> readyOf(ClusterModel m, List<NodeId> nodes) {
+        return nodes.stream()
+                    .filter(node -> isReady(m, node))
+                    .toList();
+    }
+
+    /// The allocatable cores, ready or not.
+    private static List<NodeId> countedCores(ClusterModel m) {
         return Rows.byId(m.seams.countedCores()
                                 .stream()
-                                .filter(node -> isReady(m, node))
                                 .filter(node -> !m.seams.draining()
                                                         .contains(node))
                                 .filter(node -> Rows.counts(m, node))
@@ -344,11 +404,15 @@ public sealed interface Placement {
 
     /// Workers of ACTIVE communities that are placeable members of the community's roster, ready and not draining.
     static List<NodeId> mainWorkers(ClusterModel m) {
+        return readyOf(m, countedWorkers(m));
+    }
+
+    /// The placeable workers, ready or not.
+    private static List<NodeId> countedWorkers(ClusterModel m) {
         return Rows.byId(workersByCommunity(m).values()
                                            .stream()
                                            .flatMap(List::stream)
                                            .distinct()
-                                           .filter(node -> isReady(m, node))
                                            .filter(node -> !m.seams.draining()
                                                                    .contains(node))
                                            .toList());
@@ -402,6 +466,24 @@ public sealed interface Placement {
         };
     }
 
+    /// How many counted, non-draining nodes the policy allows, READY OR NOT: the count a removal is decided on (C-4049-DRAIN). The ready view
+    /// of a new leader lists almost nobody, so a count taken from `audience` would release an instance early; `audience` only chooses where an
+    /// instance goes. Never below the size of `audience`: while WORKERS_PREFERRED has no ready worker, placement uses the cores, so the larger
+    /// of the two sets counts.
+    static int eligibleCount(ClusterModel m, PlacementPolicy policy) {
+        var cores = countedCores(m);
+        var workers = countedWorkers(m);
+
+        return switch (policy) {
+            case CORE_ONLY -> cores.size();
+            case WORKERS_PREFERRED -> readyOf(m, workers).isEmpty()
+                                      ? Math.max(cores.size(), workers.size())
+                                      : workers.size();
+            case WORKERS_ONLY -> workers.size();
+            case ALL -> (int) Stream.concat(cores.stream(), workers.stream()).distinct().count();
+        };
+    }
+
     // -- load ------------------------------------------------------------------------------------------------------
     /// The number of instances (goal LOADED or ACTIVE, committed or in flight) a node holds across all artifacts.
     static int load(ClusterModel m, NodeId node) {
@@ -423,6 +505,16 @@ public sealed interface Placement {
                         .or(false);
     }
 
+    /// Whether a new instance of `artifact` may go to `node` now: no instance there, counted, not excluded (R-4.2.5), not backed off.
+    /// The drain asks the same question (`Drains.replacementNode`), or it would place again what placement refuses (#4049).
+    static boolean accepts(ClusterModel m, Ctx ctx, Artifact artifact, NodeId node) {
+        var pair = SlicePair.slicePair(node, artifact);
+
+        return ! Rows.occupies(m, pair)
+               && Rows.countsForPlacement(m, node, artifact)
+               && !backedOff(m, ctx, pair);
+    }
+
     private static ClusterModel scaleUp(ClusterModel m,
                                         Ctx ctx,
                                         Artifact artifact,
@@ -430,12 +522,7 @@ public sealed interface Placement {
                                         int toAdd,
                                         List<RoutedEvent> adjustment) {
         var chosen = audience.stream()
-                             .filter(node -> !Rows.occupies(m,
-                                                            SlicePair.slicePair(node, artifact)))
-                             .filter(node -> Rows.countsForPlacement(m, node, artifact))
-                             .filter(node -> !backedOff(m,
-                                                        ctx,
-                                                        SlicePair.slicePair(node, artifact)))
+                             .filter(node -> accepts(m, ctx, artifact, node))
                              .sorted(Comparator.<NodeId, Integer> comparing(node -> load(m, node)).thenComparing(Comparator.naturalOrder()))
                              .limit(toAdd)
                              .toList();

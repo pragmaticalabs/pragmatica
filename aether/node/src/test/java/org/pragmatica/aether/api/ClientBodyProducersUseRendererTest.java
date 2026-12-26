@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// compliant statement is not, and the real scan must have reached a minimum number of statements.
 class ClientBodyProducersUseRendererTest {
     private static final List<String> PRODUCERS = List.of("src/main/java/org/pragmatica/aether/http/AppHttpServer.java",
+                                                          "src/main/java/org/pragmatica/aether/http/ForwardReplySender.java",
                                                           "src/main/java/org/pragmatica/aether/api/ManagementServer.java",
                                                           "src/main/java/org/pragmatica/aether/api/routes/ProblemResponses.java",
                                                           "src/main/java/org/pragmatica/aether/api/routes/MavenProtocolRoutes.java",
@@ -33,7 +34,7 @@ class ClientBodyProducersUseRendererTest {
                                                           "../../integrations/net/http-types/src/main/java/org/pragmatica/http/ProblemDetail.java");
 
     /// Statements that put text on a client body or on an inter-node error reply the caller echoes into one.
-    private static final Pattern STATEMENT_START = Pattern.compile("(?<!void )\\b(sendProblem|writeProblem|plainErrorResponse|problemResponse|response\\.error|fromCause|sendErrorResponse|sendRetryableResponse|sendOutcomeUnknownResponse|sendFailureResponse|sendReadFailure|sendForwardError|sendManagementForwardError|sendManagementForwardFailure|failure\\.apply|failureResponse|refusalResponse)\\(|(?<![\\w.])error\\(");
+    private static final Pattern STATEMENT_START = Pattern.compile("(?<!void )\\b(sendProblem|writeProblem|plainErrorResponse|problemResponse|response\\.error|fromCause|sendErrorResponse|sendRetryableResponse|sendOutcomeUnknownResponse|sendFailureResponse|sendFailure|sendReadFailure|sendForwardError|sendManagementForwardError|sendManagementForwardFailure|failure\\.apply|failureResponse|refusalResponse)\\(|(?<![\\w.])error\\(");
     private static final String CAUSE_VAR = "(?:cause|transientCause|failure|httpError)";
     /// Every way to render a cause other than the renderer: `.message()`, `.toString()`, `String.valueOf(cause)`,
     /// an implicit toString by concatenation, a `Cause::message` method reference, and a cast to Cause before `.message()`.
@@ -104,6 +105,7 @@ class ClientBodyProducersUseRendererTest {
     void scanner_flagsInterNodeErrorReplies_control() {
         assertThat(violations("sendErrorResponse(request, cause.message());")).hasSize(1);
         assertThat(violations("failure.apply(name, cause.message())")).hasSize(1);
+        assertThat(violations("replySender.sendFailure(network, request, ser, cause.message());")).hasSize(1);
     }
 
     @Test

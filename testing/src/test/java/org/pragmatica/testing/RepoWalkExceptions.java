@@ -35,6 +35,8 @@ import java.util.Map;
 final class RepoWalkExceptions {
     /// The root is a directory the test itself creates (`@TempDir`, `createTempDirectory`, a data directory under one): no other
     /// module writes there. `M1MeasureTest` is here for the temp copy it walks, and under [#CLASSES] for the class directory it copies.
+    /// `AetherNodeStorageIdentityBootTest` deletes `stream-segments` in its own module directory, which exists only if the boot under
+    /// test wrongly created it; the test asserts first that it is absent.
     private static final List<String> TEMP = List.of(
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/EmptiedPartitionRestartTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/OwnerAdvanceLeaseTest.java",
@@ -58,11 +60,14 @@ final class RepoWalkExceptions {
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/StreamPartitionStateLifetimeTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/segment/RetentionFloorCrashWindowTest.java",
         "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/segment/V1866R2ProbeTest.java",
+        "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTest.java",
+        "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTest.java",
+        "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTiersTest.java",
+        "aether/aether-stream/src/test/java/org/pragmatica/aether/stream/storage/AhsePartitionStorageRestartTiersTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapExistingClusterGuardTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/BootstrapLaunchOnceTest.java",
-        "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/LedgerDirExtension.java",
         "aether/cli/src/test/java/org/pragmatica/aether/cli/cluster/SshKeyResolverTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/EmberColdRestartAckedLossTripwireTest.java",
         "aether/ember/src/test/java/org/pragmatica/aether/ember/IdentityRestartHarness.java",
@@ -74,6 +79,7 @@ final class RepoWalkExceptions {
         "aether/forge/forge-tests/src/test/java/org/pragmatica/aether/forge/LiveDirectoryInspectionTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/AppHttpServerIngestGateTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/http/ForwardByReferenceScenario.java",
+        "aether/node/src/test/java/org/pragmatica/aether/node/AetherNodeStorageIdentityBootTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StorageDegradeEventsTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StorageFactoryVolumeSentinelTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/StreamDirectoryDurabilityTest.java",
@@ -96,7 +102,6 @@ final class RepoWalkExceptions {
     /// The root is a fixed path inside the module's own sources (`src/main/java`, `src/test/java`, a resource or docs directory)
     /// or a fixed package of them: sources, never build output.
     private static final List<String> OWN_SOURCE = List.of(
-        "aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/cluster/fsm/write/LeaderWriteScanTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/api/routes/ManagementRouteCoverageTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/docs/ManagementCurlPathsDocsTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/CheckpointFrameTest.java",
@@ -107,7 +112,6 @@ final class RepoWalkExceptions {
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/FsmWarningCatalogueTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
         "aether/node/src/test/java/org/pragmatica/aether/node/deployment/WiringArchitectureTest.java",
-        "aether/pg-tools/pg-parser/src/test/java/org/pragmatica/aether/pg/parser/SqlCorpus.java",
         "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
         "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
         "jbct/slice-processor/src/test/java/org/pragmatica/jbct/slice/FactoryGoldenTest.java",
@@ -117,7 +121,6 @@ final class RepoWalkExceptions {
     /// The root is a class directory (the code source of a class the test loaded): complete before the forked JVM that runs the
     /// test started, and written by no module after that.
     private static final List<String> CLASSES = List.of(
-        "aether/aether-deployment/src/test/java/org/pragmatica/aether/deployment/cluster/fsm/write/LeaderWriteReflectionTest.java",
         "aether/dead-surface-gate/src/test/java/org/pragmatica/aether/deadsurface/BytecodeReachability.java",
         "aether/dead-surface-gate/src/test/java/org/pragmatica/aether/deadsurface/ReactorRootsTest.java",
         "aether/dead-surface-gate/src/test/java/org/pragmatica/aether/deadsurface/ReflectiveConfigExemptions.java",

@@ -31,7 +31,7 @@ public sealed interface ClusterIdentityEnv {
     /// #673 (2026-09-14): `GroupAssignment` never ran. `AETHER_ZONE` is NOT dead — the label still has two
     /// live readers, `ClusterTopologyManagerRecord` and `ClusterTopologyRoutes` (observability) — so only
     /// the rationale changed, not the entry. Note this is the SWIM-label zone, a different knob from the
-    /// `[worker] zone` TOML key, which is parsed and read by nothing.
+    /// former `[worker] zone` TOML key, which the node now refuses at load.
     /// `AETHER_API_KEYS` (PLURAL) is the node's SERVER-side credential set — the keys it ACCEPTS,
     /// parsed by `ConfigLoader.resolveApiKeys` ahead of any TOML. `AETHER_API_KEY` (SINGULAR, above)
     /// is the CLIENT credential the CLI SENDS. They are different variables read by different code,

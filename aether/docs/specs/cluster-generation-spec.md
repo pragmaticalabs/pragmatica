@@ -470,7 +470,7 @@ sequenceDiagram
 ### 11.4 Governor failover within a community
 
 - Governor G dies.
-- SWIM within community detects; next-lowest-NodeId governor G' elected.
+- SWIM within community detects; next-lowest-NodeId governor G' nominates itself. The core grants it only after G has left the roster, or through core recovery (`hierarchical-cluster-contract-spec.md` §8).
 - G' writes `GovernorAnnouncementKey(c) = {governorId=G', communityTerm+=1, communityEpoch=(newTerm,0), ...}`.
 - Core leader sees via KV watch → HealthReconciler updates projection + issues partition-ownership transfer `G → G'` (same communityId, new owner).
 

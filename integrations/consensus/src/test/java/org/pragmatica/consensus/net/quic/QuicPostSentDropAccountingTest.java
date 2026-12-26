@@ -133,6 +133,41 @@ class QuicPostSentDropAccountingTest {
         assertThat(network.quicMetrics().droppedAfterSentSnapshot()).as("a refusal its caller sees is not a loss").isEmpty();
     }
 
+    /// #3154: the map an operator reads (`GET /api/v1/metrics/transport`) carries the refusal under its lane, and 0 elsewhere.
+    @Test
+    void callerRefusal_isReadableInTheTransportMetrics_onItsLaneOnly() {
+        var network = network(SHORT);
+        var connection = connection(PEER, QuicPeerConnection.LaneOpener.noop());
+
+        assertThat(network.transportMetrics()).as("exported before the first refusal").containsEntry("quic_refused_total.FORWARD", 0L);
+
+        connection.registerStream(StreamType.FORWARD, stream(false));
+        network.writeToStreamForTests(PEER, probe(StreamType.FORWARD), connection);
+
+        assertThat(network.transportMetrics()).containsEntry("quic_refused_total.FORWARD", 1L)
+                                              .containsEntry("quic_refused_total.KV", 0L);
+    }
+
+    /// #3154: the same map carries a post-`Sent` drop under its lane and site, and 0 elsewhere.
+    @Test
+    void d4_writeFailed_isReadableInTheTransportMetrics_onItsLaneAndSiteOnly() {
+        var network = network(SHORT);
+        @SuppressWarnings("unchecked")
+        Future<Void> failed = mock(Future.class);
+
+        when(failed.isSuccess()).thenReturn(false);
+        when(failed.cause()).thenReturn(new IllegalStateException("simulated write failure"));
+
+        assertThat(network.transportMetrics()).as("exported before the first drop")
+                                              .containsEntry("quic_dropped_after_sent_total.KV.writeFailed", 0L);
+
+        network.handleWriteResultForTest(failed, PEER, StreamType.KV);
+
+        assertThat(network.transportMetrics()).containsEntry("quic_dropped_after_sent_total.KV.writeFailed", 1L)
+                                              .containsEntry("quic_dropped_after_sent_total.KV.drain", 0L)
+                                              .containsEntry("quic_dropped_after_sent_total.FORWARD.writeFailed", 0L);
+    }
+
     @Test
     void d1_drain_connectionDeadWithNoPeerState_isCountedOnItsLane() {
         var network = network(SHORT);

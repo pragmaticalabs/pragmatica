@@ -21,6 +21,10 @@
 
 ## Discovery during implementation — batch merging kills result attribution
 
+> Since #4333 separate submissions no longer merge into one batch, so the reason below no longer
+> applies. The read-after-apply confirm stays: a refused `Put` returns a value of the same shape as an
+> accepted one, so the apply result does not report the refusal.
+
 §4's option (b) and the "previous-vs-current value" discriminator are BOTH unworkable, for the same
 reason: `RabiaEngine.commitChanges` resolves every merged submitter's promise with the **full merged
 batch's result list** (`promise.succeed(results)` per correlation id). Two racing writers whose

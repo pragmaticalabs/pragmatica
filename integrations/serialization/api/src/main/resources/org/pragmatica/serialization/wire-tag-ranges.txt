@@ -76,3 +76,5 @@
 3240..3299 dht-w1 2026-12-17 C-DHT-1 Q10 DHT redesign types (integrations/dht-api and later DHT waves)
 3300..3339 rabia-w1 2026-12-17 C-SEAM-1 S13 Rabia redesign wire tags
 3340..3349 ctm-4226 2026-12-22 #4226 P2a/P3 AdmissionEpochKey 3340, AdmissionEpochValue 3341, IncarnationPair 3342, ReapObservationKey 3343 (P3)
+3350..3369 r01batch 2026-12-24 #4459 JDK value types (UUID .. Currency 3350..3363); spare 3364..3369, #4446 may take from them
+3370..3379 money-3010 2026-12-25 #3010 core money value types: Currency 3370, Money 3371 (3372..3379 spare)

@@ -12,14 +12,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeRequest;
 import org.pragmatica.aether.api.ManagementApiResponses.PromoteNodeResponse;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.DrainAttestRefusal;
 import org.pragmatica.aether.deployment.cluster.FenceFailure.ActivationChanged;
@@ -53,10 +56,12 @@ import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
+import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
+import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -103,20 +108,62 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// #1720: the slice `minAvailable` floor guard for operator drain and shutdown, absent for legacy callers and
     /// fixtures that wire no slice ownership (they keep the budget-only admission they always had).
     private final Option<SliceFloor> sliceFloor;
-    /// Targets whose operator drain the slice floor refused and that have not been admitted since: the refusal
-    /// event fires on entry, the recovery event on exit. Entered inside the synchronized admission; left by the recovery notice,
-    /// which runs in the outcome continuation of an accepted request (or by the departure task, under the monitor), so the set is
-    /// concurrent and the removal is the atomic claim of the one request that reports the recovery.
-    private final Set<String> floorRefusedTargets = ConcurrentHashMap.newKeySet();
+    /// What this node knows of the slice-floor refusals, per target: whether one is open, in the leadership term it was learned in
+    /// (#2015). The refusal event fires on the transition into open, the recovery event on the transition out of it. Each transition
+    /// takes the target's entry, chains on it and leaves its own in one atomic put, so transitions of one target run one at a time
+    /// in the order they were asked for, also while one of them is still reading the cluster event log. The entry of a target that has
+    /// left the membership is removed once it settles closed and no departure of the target is still to be handled ([#forgetDeparted]).
+    private final Map<String, Remembered> floorRefusals = new ConcurrentHashMap<>();
+    /// How many departure tasks of each target have been asked for and have not run ([#onMemberDeparted]).
+    private final Map<String, Integer> queuedDepartures = new ConcurrentHashMap<>();
+
+    /// How long a read of the cluster event log may take before the target counts as unknown (#2015). No request waits for it.
+    private static final TimeSpan REFUSAL_READ_BOUND = TimeSpan.timeSpan(5).seconds();
+
+    /// `open` is empty when the event log could not be read, so the next transition reads it again.
+    private record Remembered(long term, Promise<Option<Boolean>> open) {
+        static Remembered remembered(long term, Promise<Option<Boolean>> open) {
+            return new Remembered(term, open);
+        }
+    }
 
     /// The slice-floor guard the operator drain/shutdown routes consult (#1720), and the sink through which a
     /// FORCED breach is reported. `violations` is [SliceOwnershipQuery#minAvailableDrainViolations]: applied to
     /// `(target, remainingNodes)` it answers every hosted slice the drain would leave below its `minAvailable`.
+    /// `history` answers for the refusals this node does not remember (#2015).
     public record SliceFloor(BiFunction<NodeId, Set<NodeId>, List<DrainRefusal>> violations,
-                             OperatorWarningSink warnings) {
+                             OperatorWarningSink warnings,
+                             RefusalHistory history) {
+        /// A guard with no event log behind it: no refusal of an earlier leader is known, and this node counts as the leader.
         public static SliceFloor sliceFloor(BiFunction<NodeId, Set<NodeId>, List<DrainRefusal>> violations,
                                             OperatorWarningSink warnings) {
-            return new SliceFloor(violations, warnings);
+            return sliceFloor(violations, warnings, RefusalHistory.unrecorded());
+        }
+
+        public static SliceFloor sliceFloor(BiFunction<NodeId, Set<NodeId>, List<DrainRefusal>> violations,
+                                            OperatorWarningSink warnings,
+                                            RefusalHistory history) {
+            return new SliceFloor(violations, warnings, history);
+        }
+    }
+
+    /// The refusals this node did not see itself (#2015). `term` is the committed leadership term: what was learned in an earlier one
+    /// is read again, because another leader may have changed it. `leading` says whether this node is the one that reports departures.
+    /// `openInLog` answers whether the retained cluster event log ends, for a target, in the refusal rather than in its recovery, and
+    /// fails when the log cannot be read.
+    ///
+    /// The guarantee this earns: one refusal event and one recovery event across a leader change, while the refusal is still in the
+    /// retained log and was delivered before the new leader reads. Lost, evicted or late, the recovery is missing or the refusal is
+    /// reported twice. A target that leaves the membership before the new leader has taken over keeps its refusal open.
+    public record RefusalHistory(LongSupplier term, BooleanSupplier leading, Fn1<Promise<Boolean>, String> openInLog) {
+        public static RefusalHistory refusalHistory(LongSupplier term,
+                                                    BooleanSupplier leading,
+                                                    Fn1<Promise<Boolean>, String> openInLog) {
+            return new RefusalHistory(term, leading, openInLog);
+        }
+
+        public static RefusalHistory unrecorded() {
+            return refusalHistory(() -> 0L, () -> true, _ -> Promise.success(false));
         }
     }
 
@@ -382,7 +429,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
 
     /// Package-private: the synchronous admission, for the concurrent-admission test (#1720).
     Result<Promise<TransitionResult>> admitForTest(NodeId node, boolean drain, boolean force) {
-        return admitOperatorDrain(node, drain, force);
+        return admitOperatorDrain(node, drain, force, RequestOrigin.current());
     }
 
     @Override
@@ -468,13 +515,14 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// canonical management-plane ProblemDetail (status from `HttpError.status()`), matching the
     /// `HttpError.httpError(...)` style the drain/budget guards in this file already use.
     private Cause readinessUnavailableError() {
+        return unavailableWithLeaderHint("readiness view not available on this node");
+    }
+
+    private Cause unavailableWithLeaderHint(String reason) {
         var leader = nodeSupplier.get().leader();
         var leaderId = leader.map(NodeId::id).or("none");
         var leaderAddress = leader.flatMap(this::resolveLeaderAddress).or("");
-        var detail = "readiness view not available on this node"
-                   + " (leaderId=" + leaderId
-                   + ", leaderAddress=" + leaderAddress
-                   + ")";
+        var detail = reason + " (leaderId=" + leaderId + ", leaderAddress=" + leaderAddress + ")";
 
         return HttpError.httpError(HttpStatus.SERVICE_UNAVAILABLE, Causes.cause(detail));
     }
@@ -520,23 +568,24 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                                                                           state.name(),
                                                                                           0L,
                                                                                           advertisedVersion(nodeId))))
-                                 .or(() -> absentFromReadinessView(nodeId));
+                                 .or(() -> absentFromReadinessView(nodeId).promise());
     }
 
-    private Promise<LifecycleEntry> absentFromReadinessView(NodeId nodeId) {
+    /// The verdict for a node absent from the soft readiness view, shared by the lifecycle GET (#1868) and the drain
+    /// POST (#2054): 404 only for a departed or unknown node, 503 "readiness unknown" for a tracked member.
+    private Cause absentFromReadinessView(NodeId nodeId) {
         var memberState = Option.option(nodeSupplier.get().membershipFsm().memberStates().get(nodeId));
         var departedOrUnknownId = memberState.filter(state -> !MEMBERSHIP_DEAD.equals(state)).isEmpty();
 
         return departedOrUnknownId
-               ? LIFECYCLE_NOT_FOUND.promise()
-               : readinessUnknownError(nodeId).promise();
+               ? LIFECYCLE_NOT_FOUND
+               : readinessUnknownError(nodeId);
     }
 
     /// Tracked and not departed, yet absent from the soft readiness view: a transient gap, not a verdict.
-    private static Cause readinessUnknownError(NodeId nodeId) {
-        return HttpError.httpError(HttpStatus.SERVICE_UNAVAILABLE,
-                                   Causes.cause("readiness of " + nodeId.id()
-                                               + " is unknown: it is a member that has not departed"));
+    private Cause readinessUnknownError(NodeId nodeId) {
+        return unavailableWithLeaderHint("readiness of " + nodeId.id()
+                                        + " is unknown: it is a member that has not departed");
     }
 
     /// Membership v2 (B5b) — operator drain. After the disruption-budget guard and the presence
@@ -546,9 +595,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// the target self-drains via its `DrainProcedure`. The CTM grace-terminate backstop reaps the
     /// container if it never self-exits. No `LifecycleWriter` write happens here.
     private Promise<TransitionResult> drainNode(String nodeIdStr, boolean force) {
+        var origin = RequestOrigin.current();
+
         return settled(RequestParse.asRequest(NodeId.nodeId(nodeIdStr)).flatMap(node -> admitOperatorDrain(node,
                                                                                                            true,
-                                                                                                           force)));
+                                                                                                           force,
+                                                                                                           origin)));
     }
 
     /// The admission's own checks ran synchronously, under the monitor; what is left is the commit of the drain request.
@@ -561,9 +613,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// admission must serialise (#1720: two requests never pass against one snapshot) is the ledger writer's: its pure transition
     /// judges the disruption budget and the slice floor against the ledger's open entries, in ledger order, so this method holds no
     /// monitor. The request's refusal is the writer's answer ([#drainRefusal], [SliceFloorBreached]).
-    private Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node, boolean requireReady, boolean force) {
+    private Result<Promise<TransitionResult>> admitOperatorDrain(NodeId node,
+                                                                 boolean requireReady,
+                                                                 boolean force,
+                                                                 RequestOrigin origin) {
         return refuseLeader(node, requireReady).flatMap(_ -> checkDrainReadiness(node, requireReady))
-                           .map(_ -> enqueueOperatorDrain(node, requireReady, force));
+                           .map(_ -> enqueueOperatorDrain(node, requireReady, force, origin));
     }
 
     /// #1720: the notice an admitted request owes about the slice floor, as a Runnable: nothing is raised for a request until its commit
@@ -619,7 +674,7 @@ public final class NodeLifecycleRoutes implements RouteSource {
     }
 
     private Runnable recoveryNotice(SliceFloor floor, NodeId node, String operation, String how) {
-        return () -> raiseFloorRecovery(floor, node, operation, how);
+        return () -> raiseFloorRecovery(floor, node.id(), operation, how);
     }
 
     /// The principal and the breach text are read here, in the admission: the notice runs in the commit's continuation, where the
@@ -633,7 +688,19 @@ public final class NodeLifecycleRoutes implements RouteSource {
     }
 
     private void raiseForcedBreach(SliceFloor floor, NodeId node, String operation, String principal, String breaches) {
-        raiseFloorRecovery(floor, node, operation, "forced past the floor");
+        raiseFloorRecovery(floor, node.id(), operation, "forced past the floor").withResult(_ -> raiseBreachWarning(floor,
+                                                                                                                    node,
+                                                                                                                    operation,
+                                                                                                                    principal,
+                                                                                                                    breaches));
+    }
+
+    @Contract
+    private static void raiseBreachWarning(SliceFloor floor,
+                                           NodeId node,
+                                           String operation,
+                                           String principal,
+                                           String breaches) {
         OperatorWarnings.raise(LOG,
                                floor.warnings(),
                                OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE,
@@ -654,14 +721,122 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                     .or("unknown");
     }
 
-    /// The recovery counterpart of the refusal event: only when this target WAS refused, and once (the set is
-    /// the set's atomic removal claims the transition for exactly one request).
-    private void raiseFloorRecovery(SliceFloor floor, NodeId node, String operation, String how) {
-        raiseFloorRecovery(floor, node.id(), operation, how);
+    /// The recovery counterpart of the refusal event: only when this target WAS refused, by this leader or, per the event log, an
+    /// earlier one, and once. This is the form a request asks for. For a target that has left and that this node holds nothing for it
+    /// does nothing: the departure task reads the log for that target, or has read it and forgotten it, and a second read before the
+    /// recovery landed there would raise it again. Membership is read after the entry is in place, so a departure that lands later
+    /// queues its task behind it.
+    private Promise<Unit> raiseFloorRecovery(SliceFloor floor, String nodeId, String operation, String how) {
+        var next = Promise.<Option<Boolean>> promise();
+        var entry = Remembered.remembered(floor.history().term().getAsLong(),
+                                          next);
+        var previous = Option.option(floorRefusals.put(nodeId, entry));
+
+        return previous.isEmpty() && hasLeft(nodeId)
+               ? leaveToDeparture(nodeId, entry)
+               : follow(floor, nodeId, previous, entry, open -> admitted(floor, nodeId, operation, how, open));
     }
 
-    private void raiseFloorRecovery(SliceFloor floor, String nodeId, String operation, String how) {
-        if (floorRefusedTargets.remove(nodeId)) {
+    /// Answering "unknown" makes a departure task already queued behind this entry read the log itself.
+    private Promise<Unit> leaveToDeparture(String target, Remembered entry) {
+        floorRefusals.remove(target, entry);
+        entry.open().succeed(Option.none());
+
+        return Promise.unitPromise();
+    }
+
+    /// Runs `transition` on whether a refusal of `target` is open, after the transitions of the target asked for earlier. The answer
+    /// is what this node learned in the current term, else what the event log says. No request waits for the returned promise; it is
+    /// there for a caller that raises something after the transition.
+    private Promise<Unit> floorTransition(SliceFloor floor,
+                                          String target,
+                                          Fn1<Option<Boolean>, Option<Boolean>> transition) {
+        var next = Promise.<Option<Boolean>> promise();
+        var entry = Remembered.remembered(floor.history().term().getAsLong(),
+                                          next);
+
+        return follow(floor,
+                      target,
+                      Option.option(floorRefusals.put(target, entry)),
+                      entry,
+                      transition);
+    }
+
+    private Promise<Unit> follow(SliceFloor floor,
+                                 String target,
+                                 Option<Remembered> previous,
+                                 Remembered entry,
+                                 Fn1<Option<Boolean>, Option<Boolean>> transition) {
+        return previous.filter(earlier -> earlier.term() == entry.term())
+                       .map(Remembered::open)
+                       .or(() -> Promise.success(Option.none()))
+                       .flatMap(known -> knownOrRead(floor, target, known))
+                       .map(transition)
+                       .withResult(entry.open()::resolve)
+                       .withSuccess(open -> forgetDeparted(target, entry, open))
+                       .mapToUnit();
+    }
+
+    /// Every transition ends here, so no path leaves the closed entry of a target that had left by then. Kept: an open entry, which the
+    /// next drain request closes; an unknown one (the log could not be read), so that the next drain request reads again; a newer
+    /// entry, whose own transition decides; and the entry of a target whose departure is still to be handled, which the departure task
+    /// settles. The FSM shows a member `Dead` before it tells anyone, so a dispatch of the member still running counts as that too. A
+    /// former leader keeps an open entry it held when the target left, because it closes nothing: its first drain request after
+    /// leadership returns settles that entry, on one read.
+    @Contract
+    private void forgetDeparted(String target, Remembered entry, Option<Boolean> open) {
+        if (!dispatchInFlight(target)) {
+            forgetClosed(target, entry, open);
+        }
+    }
+
+    @Contract
+    private void forgetClosed(String target, Remembered entry, Option<Boolean> open) {
+        if (!open.or(true) && !queuedDepartures.containsKey(target) && hasLeft(target)) {
+            floorRefusals.remove(target, entry);
+        }
+    }
+
+    private boolean dispatchInFlight(String target) {
+        return NodeId.nodeId(target)
+                     .map(nodeSupplier.get().membershipFsm()::dispatchInFlight)
+                     .or(false);
+    }
+
+    private boolean hasLeft(String target) {
+        return hasLeftMembership(nodeSupplier.get().membershipFsm().memberStates(),
+                                 target);
+    }
+
+    private Promise<Option<Boolean>> knownOrRead(SliceFloor floor, String target, Option<Boolean> known) {
+        return known.fold(() -> readOpen(floor, target), _ -> Promise.success(known));
+    }
+
+    /// FER (#2015): no drain or shutdown depends on the event log. A read that fails or outlasts [#REFUSAL_READ_BOUND] leaves the
+    /// target unknown: a refusal is then reported (possibly a second time), no recovery is raised, and the next transition reads again.
+    private Promise<Option<Boolean>> readOpen(SliceFloor floor, String target) {
+        return floor.history()
+                    .openInLog()
+                    .apply(target)
+                    .timeout(REFUSAL_READ_BOUND)
+                    .map(Option::some)
+                    .onFailure(cause -> logUnreadableHistory(target, cause))
+                    .recover(_ -> Option.none());
+    }
+
+    @Contract
+    private static void logUnreadableHistory(String target, Cause cause) {
+        LOG.warn("Cannot read from the cluster event log whether a slice-floor refusal of node {} is open, so no recovery is raised: {}",
+                 target,
+                 cause.message());
+    }
+
+    private static Option<Boolean> admitted(SliceFloor floor,
+                                            String nodeId,
+                                            String operation,
+                                            String how,
+                                            Option<Boolean> open) {
+        if (open.or(false)) {
             OperatorWarnings.raise(LOG,
                                    floor.warnings(),
                                    OperatorWarningCode.SLICE_FLOOR_DRAIN_ADMITTED,
@@ -671,6 +846,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                    nodeId,
                                    how);
         }
+
+        return open.map(_ -> false);
     }
 
     /// #1543 E: the old node's drain in a replacement goes through the SAME admission as `POST /nodes/drain` (readiness, the
@@ -713,7 +890,10 @@ public final class NodeLifecycleRoutes implements RouteSource {
     }
 
     private Promise<Unit> admitReplacement(NodeId node) {
-        return settled(admitOperatorDrain(node, true, false)).map(_ -> Unit.unit());
+        return settled(admitOperatorDrain(node,
+                                          true,
+                                          false,
+                                          RequestOrigin.systemOrigin(RequestOrigin.SystemActor.NODE_REPLACEMENT))).map(_ -> Unit.unit());
     }
 
     /// Whether a drain of `node` is already commanded or reported by the node itself.
@@ -736,17 +916,17 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// that has now left gets its recovery event, without waiting for another operator request to reach the floor
     /// check.
     ///
-    /// Called from the FSM's `onTransition` listener, which the FSM runs UNDER the member's transition guard. Admission
-    /// holds the routes monitor and then calls into the FSM (`onDrainRequested`), which takes that same guard, so taking
-    /// the routes monitor here would be the opposite lock order: a deadlock whenever a member dies while an operator
-    /// drains it. So this method takes NO lock: it only hands the departure to a virtual thread, which waits for the
-    /// routes monitor with nothing else held. Ordering: the recovery is raised only when the refused set still holds the
-    /// target, and the set is only ever written under the monitor, so a recovery always follows its refusal and is raised
-    /// at most once (a departure applied before the refusal finds nothing, and the refusal is never recorded for a
-    /// departed target); it is not lost because the departure always runs after the edge, and any refusal that raced it
-    /// is recorded under the monitor before the departure task can take it.
+    /// Called from the FSM's `onTransition` listener, which the FSM runs UNDER the member's transition guard. So this method takes NO
+    /// lock and does no work there: it only marks the departure as still to be handled and hands it to a virtual thread, which takes
+    /// the routes monitor with nothing else held. While the mark stands the target's entry is kept, so a drain that closes the
+    /// refusal before the task runs leaves the task nothing to raise a second time. That monitor serialises departure tasks with each
+    /// other only; admission holds none. Ordering: the transitions of one target run one at a time, in the order they were asked for
+    /// (see `floorRefusals`), and a recovery is raised only from the open state, so it follows its refusal. A refusal asked for before
+    /// the departure is closed by it; one that raced it and is asked for after it stays open until the next drain request closes it
+    /// ([#closeRefusalsOfDepartedTargets]). Only the leader reports a departure.
     @SuppressWarnings("JBCT-RET-01")
     public void onMemberDeparted(NodeId node) {
+        queuedDepartures.merge(node.id(), 1, Integer::sum);
         Thread.ofVirtual().name("slice-floor-departure-" + node.id()).start(() -> closeRefusalOnDeparture(node));
     }
 
@@ -758,14 +938,41 @@ public final class NodeLifecycleRoutes implements RouteSource {
         var tracked = nodeSupplier.get().membershipFsm().memberStates();
 
         if (hasLeftMembership(tracked, node.id())) {
-            sliceFloor.onPresent(floor -> raiseFloorRecovery(floor, node, "drain", "the node left the membership"));
+            sliceFloor.onPresent(floor -> closeDepartedOnLeader(floor, node.id()));
+        }
+
+        departureHandled(node.id());
+    }
+
+    /// Settles what was kept for this task, on every node and also when the task raised nothing.
+    @Contract
+    private void departureHandled(String target) {
+        queuedDepartures.computeIfPresent(target,
+                                          (_, queued) -> queued == 1
+                                                         ? null
+                                                         : queued - 1);
+        Option.option(floorRefusals.get(target)).onPresent(entry -> forgetWhenSettled(target, entry));
+    }
+
+    @Contract
+    private void forgetWhenSettled(String target, Remembered entry) {
+        entry.open().withSuccess(open -> forgetClosed(target, entry, open));
+    }
+
+    /// Only the leader reports a departure: every node sees the edge, and a former leader still remembers what it refused (#2015).
+    private void closeDepartedOnLeader(SliceFloor floor, String nodeId) {
+        if (floor.history().leading().getAsBoolean()) {
+            floorTransition(floor,
+                            nodeId,
+                            open -> admitted(floor, nodeId, "drain", "the node left the membership", open));
         }
     }
 
     /// A refused target that has since left the membership will never be admitted, so its refusal would stay open in
-    /// the event feed for good: close it with the recovery event, naming why, and forget the target.
+    /// the event feed for good: close it with the recovery event, naming why, and forget the target. While the log cannot be read the
+    /// target is unknown, not closed: it is kept, and every drain request reads the log for it again until one read succeeds.
     private void closeRefusalsOfDepartedTargets(SliceFloor floor, Map<NodeId, String> tracked) {
-        var departed = floorRefusedTargets.stream().filter(refused -> hasLeftMembership(tracked, refused)).toList();
+        var departed = floorRefusals.keySet().stream().filter(refused -> hasLeftMembership(tracked, refused)).toList();
 
         departed.forEach(refused -> raiseFloorRecovery(floor, refused, "drain", "the node left the membership"));
     }
@@ -810,8 +1017,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
 
     private Result<org.pragmatica.lang.Unit> checkDrainReadiness(NodeId node, boolean requireReady) {
         return requireReady
-               ? readLifecycleState(node).toResult(LIFECYCLE_NOT_FOUND)
-                                   .flatMap(state -> requireReadyState(node, state))
+               ? readLifecycleState(node).fold(() -> absentFromReadinessView(node).result(),
+                                               state -> requireReadyState(node, state))
                : Result.success(org.pragmatica.lang.Unit.unit());
     }
 
@@ -829,12 +1036,16 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// port's request succeeded, and a refusal is audited as "not queued" and answered as an [HttpError] of [#refusalAnswer]. A forced
     /// request asks the port's forced channel: the ledger's admission takes the floor as held and judges the budget all the same. The
     /// notice is built here, in the admission: it reads the request's security context, which the commit's continuation no longer has.
-    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node, boolean requireReady, boolean force) {
+    private Promise<TransitionResult> enqueueOperatorDrain(NodeId node,
+                                                           boolean requireReady,
+                                                           boolean force,
+                                                           RequestOrigin origin) {
         return requestOf(node, force).map(_ -> initiatedResult(node, requireReady))
                         .onSuccess(result -> auditAndEmitLifecycleTransition(result,
                                                                              requireReady
                                                                              ? NodeReportedState.DRAINING.name()
-                                                                             : STOPPED_STATE))
+                                                                             : STOPPED_STATE,
+                                                                             origin))
                         .onSuccessRun(floorNotice(node, requireReady, force))
                         .onFailure(cause -> auditNotQueued(node, requireReady, cause))
                         .onFailure(cause -> raiseFloorRefusal(node,
@@ -856,7 +1067,17 @@ public final class NodeLifecycleRoutes implements RouteSource {
     }
 
     private void raiseFloorRefusalOf(SliceFloor floor, NodeId node, String operation, Cause cause) {
-        if (cause instanceof FloorNotHeld refused && floorRefusedTargets.add(node.id())) {
+        if (cause instanceof FloorNotHeld refused) {
+            floorTransition(floor, node.id(), open -> refusedByFloor(floor, node, operation, refused, open));
+        }
+    }
+
+    private static Option<Boolean> refusedByFloor(SliceFloor floor,
+                                                  NodeId node,
+                                                  String operation,
+                                                  FloorNotHeld refused,
+                                                  Option<Boolean> open) {
+        if (!open.or(false)) {
             OperatorWarnings.raise(LOG,
                                    floor.warnings(),
                                    OperatorWarningCode.SLICE_FLOOR_DRAIN_REFUSED,
@@ -866,6 +1087,8 @@ public final class NodeLifecycleRoutes implements RouteSource {
                                    node.id(),
                                    describe(floorBreaches(node, refused)));
         }
+
+        return Option.some(true);
     }
 
     private TransitionResult initiatedResult(NodeId node, boolean requireReady) {
@@ -952,9 +1175,12 @@ public final class NodeLifecycleRoutes implements RouteSource {
     /// `drain` (the target self-drains then halts via its `DrainProcedure`); the CTM grace-terminate
     /// backstop reaps the container. No `LifecycleWriter` write happens here.
     private Promise<TransitionResult> shutdownNode(String nodeIdStr, boolean force) {
+        var origin = RequestOrigin.current();
+
         return settled(RequestParse.asRequest(NodeId.nodeId(nodeIdStr)).flatMap(node -> admitOperatorDrain(node,
                                                                                                            false,
-                                                                                                           force)));
+                                                                                                           force,
+                                                                                                           origin)));
     }
 
     Promise<TransitionResult> shutdownNodeForTest(String nodeIdStr) {
@@ -1087,11 +1313,11 @@ public final class NodeLifecycleRoutes implements RouteSource {
         return Option.option(nodeSupplier.get().metricsCollector().reportedStates().get(nodeId));
     }
 
-    private void auditAndEmitLifecycleTransition(TransitionResult result, String newState) {
+    private void auditAndEmitLifecycleTransition(TransitionResult result, String newState, RequestOrigin origin) {
         AuditLog.nodeLifecycleTransition(result.nodeId(), result.state(), result.success(), result.message());
         nodeSupplier.get()
                     .route(OperationalEvent.NodeLifecycleChanged.nodeLifecycleChanged(result.nodeId(),
                                                                                       newState,
-                                                                                      "api"));
+                                                                                      origin));
     }
 }

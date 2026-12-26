@@ -221,8 +221,23 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
         return instancesForNode(nodeId, source);
     }
 
-    /// Returns the capacity the node's CONFIRMED reservation holds, after an operator's clear committed and every provider read showed no live instance of
-    /// the node. Idempotent; a node with no matching reservation succeeds. Never a provider call. Default: nothing to release.
+    /// The instance the node's capacity reservation records, and the account (`binding`) the reservation was made in.
+    record RecordedInstance(String id, String binding) {
+        static RecordedInstance recordedInstance(String id, String binding) {
+            return new RecordedInstance(id, binding);
+        }
+    }
+
+    /// The instance recorded in the node's OBSERVED reservation (#2146: the operator's clear reads it, whatever id the operator attests). None without a
+    /// reservation, in any other phase, or when no instance was recorded. A read of committed state, never a provider call. Default: nothing recorded.
+    default Option<RecordedInstance> recordedInstance(NodeId nodeId) {
+        return Option.none();
+    }
+
+    /// Returns the capacity the node's CONFIRMED reservation holds, for an operator's clear. It asks the provider again (#2146): the slot is returned only when
+    /// the node's label listing is empty and the read of the instance recorded for it says not found or terminated. Without both answers it succeeds and the
+    /// reservation stays, for the inventory pass to decide; a listing that fails fails the call. Idempotent; a node with no matching reservation succeeds
+    /// with no provider call. Default: nothing to release.
     default Promise<Unit> releaseAfterOperatorClear(NodeId nodeId, SourceName source) {
         return Promise.unitPromise();
     }
@@ -231,6 +246,12 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
     /// instances). A read only: no reservation is observed or released. Default refusal, for the reason [#instancesForNode] has one.
     default Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
         return EnvironmentError.operationNotSupported("instanceStatus: no ComputeProvider").promise();
+    }
+
+    /// [#instanceStatus(InstanceId, SourceName)] against the account `expectedBinding` names (#2146). Once a source is bound to another account, that account's
+    /// "not found" says nothing about a machine of the first one. Default: the same read, for a manager with one account.
+    default Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source, String expectedBinding) {
+        return instanceStatus(instanceId, source);
     }
 
     /// Cap-less construction — no fleet bound is enforced. Retained for callers that provision
@@ -643,6 +664,12 @@ record SourceNodeLifecycleManager(SourceComputeRegistry registry,
     @Override
     public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source) {
         return forSource(source).async()
+                        .flatMap(manager -> manager.instanceStatus(instanceId, source));
+    }
+
+    @Override
+    public Promise<InstanceInfo> instanceStatus(InstanceId instanceId, SourceName source, String expectedBinding) {
+        return forSource(source, expectedBinding).async()
                         .flatMap(manager -> manager.instanceStatus(instanceId, source));
     }
 

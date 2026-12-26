@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node.assembly;
 
+import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -19,6 +21,7 @@ import org.pragmatica.aether.api.AlertManager;
 import org.pragmatica.aether.config.TimeoutsConfig;
 import org.pragmatica.aether.config.WorkerConfig;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipFsm;
+import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.deployment.membership.ntt.LeaderReconciler;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossDetector;
 import org.pragmatica.aether.deployment.membership.ntt.QuorumLossIntent;
@@ -37,17 +40,23 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.CommunityPlacementOperati
 import org.pragmatica.aether.slice.kvstore.AetherValue.PlacementOperationPhase;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.worker.governor.CommunityPlacementMessage;
-import org.pragmatica.cluster.node.rabia.RabiaNode;
+import org.pragmatica.cluster.node.WorkerNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.ClusterNetwork;
+import org.pragmatica.consensus.net.NodeInfo;
+import org.pragmatica.consensus.topology.TopologyConfig;
 import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushReport;
+import org.pragmatica.dht.DepartureWindow;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Time;
+import org.pragmatica.net.tcp.NodeAddress;
+import org.pragmatica.testing.Pause;
 import org.pragmatica.utility.warning.OperatorWarningSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -100,6 +109,147 @@ class DrainAssemblyTriggerWiringTest {
         drain.coreAbsenceDetector().stop();
     }
 
+    /// #3374: the reason the listener hands over decides the grace, so CORE_ABSENCE changed to any other reason here exits only at 30 s.
+    @Test
+    void coreAbsenceEvent_withWorkThatNeverEnds_exitsAtTheShortGrace() {
+        var fixture = new Fixture();
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(Mockito.mock(QuorumLossDetector.class), collector);
+        var pingObserver = ArgumentCaptor.forClass(Runnable.class);
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        Mockito.verify(collector).setCorePingObserver(pingObserver.capture());
+        pingObserver.getValue().run();
+
+        await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(fixture.exits.get()).isEqualTo(1));
+        drain.coreAbsenceDetector().stop();
+    }
+
+    /// A `core_absence` above `split_timeout`: the worker's quorum-loss drain starts first, and the fence then ends it early.
+    @Test
+    void coreAbsenceEvent_afterAQuorumLossDrainStarted_endsItAtTheShortGrace() {
+        var fixture = new Fixture();
+        var detector = Mockito.mock(QuorumLossDetector.class);
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(detector, collector);
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        captured(detector).accept(new QuorumLossIntent(0L, 1, 2));
+        assertFenceEndsTheRunningDrain(fixture, collector);
+        drain.coreAbsenceDetector().stop();
+    }
+
+    @Test
+    void coreAbsenceEvent_afterACommandedDrainStarted_endsItAtTheShortGrace() {
+        var fixture = new Fixture();
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(Mockito.mock(QuorumLossDetector.class), collector);
+        var command = ArgumentCaptor.forClass(Runnable.class);
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        Mockito.verify(collector).setDrainCommandHandler(command.capture());
+        command.getValue().run();
+        assertFenceEndsTheRunningDrain(fixture, collector);
+        drain.coreAbsenceDetector().stop();
+    }
+
+    private static void assertFenceEndsTheRunningDrain(Fixture fixture, ClusterSyncCollector collector) {
+        var pingObserver = ArgumentCaptor.forClass(Runnable.class);
+
+        assertThat(fixture.infrastructure.drainProcedure().state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
+        assertThat(fixture.infrastructure.drainProcedure().isCoreAbsenceDrain()).isFalse();
+        Mockito.verify(collector).setCorePingObserver(pingObserver.capture());
+        pingObserver.getValue().run();
+        await().atMost(12, TimeUnit.SECONDS).untilAsserted(() -> assertThat(fixture.exits.get()).isEqualTo(1));
+    }
+
+    @Test
+    void quorumLossIntent_withWorkThatNeverEnds_isStillDrainingPastTheShortGrace() {
+        var fixture = new Fixture();
+        var detector = Mockito.mock(QuorumLossDetector.class);
+        var drain = fixture.quorumLossDrain(detector, Mockito.mock(ClusterSyncCollector.class));
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        captured(detector).accept(new QuorumLossIntent(0L, 1, 2));
+        Pause.pause(Duration.ofSeconds(8));
+
+        assertThat(fixture.infrastructure.drainProcedure().state()).isEqualTo(DrainProcedure.DrainState.DRAINING);
+        assertThat(fixture.exits.get()).isZero();
+        drain.coreAbsenceDetector().stop();
+    }
+
+    /// The core tier has its own quorum-loss fence: the suppressor `DrainAssembly` sets is all that keeps a silent core out of the 5 s exit.
+    @Test
+    void coreSilence_onACoreNode_neitherFencesNorDrains() {
+        var fixture = new Fixture(coreConfig());
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(Mockito.mock(QuorumLossDetector.class), collector);
+        var pingObserver = ArgumentCaptor.forClass(Runnable.class);
+
+        Mockito.verify(collector).setCorePingObserver(pingObserver.capture());
+        pingObserver.getValue().run();
+        Pause.pause(Duration.ofSeconds(2));
+
+        assertThat(drain.coreAbsenceDetector().isFenced()).isFalse();
+        assertThat(fixture.infrastructure.drainProcedure().state()).isEqualTo(DrainProcedure.DrainState.INACTIVE);
+        drain.coreAbsenceDetector().stop();
+    }
+
+    /// The DHT leg of an ordinary commanded drain ends 1 s of halt slack and the 10 s movement reserve before the 30 s grace.
+    @Test
+    void commandedDrain_theDhtPushKeepsTheMovementReserve() {
+        assertThat(dhtMillisLeft(new Fixture(), false)).isBetween(15_000L, 19_000L);
+    }
+
+    /// The movement leg waits for a core this worker has lost, so the time that is left goes to the reachable peers.
+    @Test
+    void commandedDrain_thenCoreAbsence_theDhtPushGetsTheTimeThatIsLeft() {
+        assertThat(dhtMillisLeft(new Fixture(), true)).isBetween(1_000L, 4_000L);
+    }
+
+    /// Commands the drain with a request in flight, loses the core if asked, ends the request; the milliseconds the DHT push then has.
+    private static long dhtMillisLeft(Fixture fixture, boolean coreAbsent) {
+        var collector = Mockito.mock(ClusterSyncCollector.class);
+        var drain = fixture.quorumLossDrain(Mockito.mock(QuorumLossDetector.class), collector);
+        var command = ArgumentCaptor.forClass(Runnable.class);
+        var window = ArgumentCaptor.forClass(DepartureWindow.class);
+
+        fixture.infrastructure.inFlightTrackerForDrain().enter();
+        Mockito.verify(collector).setDrainCommandHandler(command.capture());
+        command.getValue().run();
+        if (coreAbsent) {
+            loseTheCore(fixture, collector);
+        }
+
+        fixture.infrastructure.inFlightTrackerForDrain().exit();
+        Mockito.verify(fixture.rebalancer, Mockito.timeout(5000)).pushOnDeparture(window.capture(), any(), any(), any());
+        drain.coreAbsenceDetector().stop();
+
+        return TimeUnit.NANOSECONDS.toMillis(window.getValue().deadlineNanos() - Time.nanos());
+    }
+
+    /// The fence flag is raised before the listener runs, so the drain's own answer is what shows that the core absence arrived.
+    private static void loseTheCore(Fixture fixture, ClusterSyncCollector collector) {
+        var pingObserver = ArgumentCaptor.forClass(Runnable.class);
+
+        Mockito.verify(collector).setCorePingObserver(pingObserver.capture());
+        pingObserver.getValue().run();
+        await().atMost(5, TimeUnit.SECONDS).until(() -> fixture.infrastructure.drainProcedure().isCoreAbsenceDrain());
+    }
+
+    /// No worker section, and a core role in the topology: what `configuredWorker` answers `false` for.
+    private static AetherNodeConfig coreConfig() {
+        var config = Fixture.config();
+        var topology = Mockito.mock(TopologyConfig.class);
+        var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap(), Map.of(NodeInfo.LABEL_ROLE, "core"));
+
+        when(topology.coreNodes()).thenReturn(List.of(self));
+        when(config.workerConfig()).thenReturn(Option.none());
+        when(config.topology()).thenReturn(topology);
+
+        return config;
+    }
+
     @Test
     void movementDrain_throughTheCommunityCoordinator_startsTheDhtPush() {
         var fixture = new Fixture();
@@ -124,13 +274,18 @@ class DrainAssemblyTriggerWiringTest {
         final NodeReportedStateHolder holder = NodeReportedStateHolder.nodeReportedStateHolder(() -> true);
         final AtomicInteger exits = new AtomicInteger();
         final DHTRebalancer rebalancer = Mockito.mock(DHTRebalancer.class);
-        final AetherNodeConfig config = config();
+        final AetherNodeConfig config;
         final KVStore<AetherKey, AetherValue> kvStore = kvStore();
-        final RabiaNode<KVCommand<AetherKey>> clusterNode = clusterNode();
+        final WorkerNode<KVCommand<AetherKey>> clusterNode = clusterNode();
         final ClusterSyncPongSignalFan pongFan = Mockito.mock(ClusterSyncPongSignalFan.class);
         final DrainAssembly.Infrastructure infrastructure;
 
         Fixture() {
+            this(config());
+        }
+
+        Fixture(AetherNodeConfig config) {
+            this.config = config;
             when(rebalancer.pushOnDeparture(any(), any(), any(), any())).thenReturn(Promise.<DeparturePushReport>promise());
             infrastructure = DrainAssembly.drainInfrastructure(infrastructureInputs());
         }
@@ -208,8 +363,8 @@ class DrainAssemblyTriggerWiringTest {
         }
 
         @SuppressWarnings("unchecked")
-        private static RabiaNode<KVCommand<AetherKey>> clusterNode() {
-            var node = (RabiaNode<KVCommand<AetherKey>>) Mockito.mock(RabiaNode.class);
+        private static WorkerNode<KVCommand<AetherKey>> clusterNode() {
+            var node = (WorkerNode<KVCommand<AetherKey>>) Mockito.mock(WorkerNode.class);
 
             when(node.network()).thenReturn(Mockito.mock(ClusterNetwork.class));
             return node;

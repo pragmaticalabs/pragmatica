@@ -25,6 +25,7 @@ import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.utility.warning.OperatorWarningCode;
+import org.pragmatica.utility.warning.OperatorWarnings;
 
 
 /// The interpreter of the node FSM (phase-3 design 2, 3, 4): it steps inputs from one mailbox on one consumer thread and dispatches the
@@ -33,7 +34,7 @@ import org.pragmatica.utility.warning.OperatorWarningCode;
 /// | Effect | Executor | Fed back |
 /// |---|---|---|
 /// | `SelfReady` | the `selfReady` callback | none |
-/// | `Submit` | `Submitter`, **all Submits of one step in one `apply`** | `WriteSettled(incarnation, artifact, correlation, outcome)` |
+/// | `Submit` | `Submitter`, one `apply` per Submit, under its submission id (#4333) | `WriteSettled(incarnation, artifact, correlation, outcome)` |
 /// | `LocalOp` | `LocalOps` | `LocalOpSettled` |
 /// | `Schedule` / `Cancel` | `FsmTimers` | `TimerFired` |
 /// | `Route` / `Warn` / `WarnResolved` / `Log` / `Metric` | the observability sink (the `EffectTranslator`) | none |
@@ -165,7 +166,7 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
              .accept(new NodeFsmEffect.Warn(OperatorWarningCode.DEPLOYMENT_FSM_STEP_FAILED.code(),
                                             FSM,
                                             "the " + input
-                                           + " input failed and was lost, the model is re-derived from the committed store: " + cause.message()));
+                                           + " input failed and was lost, the model is re-derived from the committed store: " + OperatorWarnings.recordedText(cause)));
 
         return Unit.unit();
     }
@@ -219,18 +220,23 @@ public final class NodeFsmInterpreter extends FsmRuntime<NodeFsmInput, TimerId, 
         }
     }
 
-    /// One `apply` for the whole step: every Submit's commands leave in one batch, and every Submit is settled with that batch's outcome. A Submit
-    /// always carries its observed Put (R-3.4.9 (4)); an empty step never reaches the engine.
-    private void submit(List<NodeFsmEffect.Submit> allSubmits) {
-        var submits = allSubmits.stream().filter(this::reachesConsensus).toList();
-
-        if (!submits.isEmpty()) {
-            submits.forEach(this::countSubmitted);
-            parts.submitter()
-                 .submitBatch(submits.stream().flatMap(submit -> submit.commands()
-                                                                       .stream()).toList())
-                 .onSuccess(outcome -> submits.forEach(submit -> settle(submit, outcome)));
+    /// One `apply` per Submit, in the order the FSM emitted them, each under its own submission id (#4333): a retry repeats one Submit alone, and
+    /// it is the same submission only if the first attempt left alone too. A Submit always carries its observed Put (R-3.4.9 (4)); an empty step never reaches the engine.
+    /// Nothing leaves once a close was requested: an input queued ahead of the `Close` marker is still stepped, and its writes are dropped.
+    private void submit(List<NodeFsmEffect.Submit> submits) {
+        if (closeRequested()) {
+            return;
         }
+
+        submits.stream().filter(this::reachesConsensus).forEach(this::submitOne);
+    }
+
+    private void submitOne(NodeFsmEffect.Submit submit) {
+        countSubmitted(submit);
+        parts.submitter()
+             .submitBatch(submit.submissionId(),
+                          submit.commands())
+             .onSuccess(outcome -> settle(submit, outcome));
     }
 
     /// A round is counted when it leaves for the engine, not when it settles: a clean deploy's row echo clears the write before its settlement is

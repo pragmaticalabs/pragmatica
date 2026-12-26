@@ -29,122 +29,106 @@ sequenceDiagram
     participant Op as Operator / AI
     participant API as Management API
     participant KV as KV-Store (Rabia)
-    participant CDM as ClusterDeploymentManager<br/>(Leader only)
-    participant NDM as NodeDeploymentManager<br/>(Each node)
+    participant CDM as ClusterFsm<br/>(Leader only)
+    participant NDM as NodeFsm<br/>(Each node)
     participant SS as SliceStore
 
     Op->>API: blueprint apply commerce.toml
     API->>KV: Put AppBlueprintKey
     KV-->>CDM: Blueprint change notification
 
-    CDM->>CDM: Compute allocation<br/>(round-robin across nodes)
+    CDM->>CDM: Place instances<br/>(least-loaded first)
 
-    loop For each allocated (node, artifact)
-        CDM->>KV: Put SliceNodeKey → LOAD
-        KV-->>NDM: ValuePut LOAD
+    loop For each placed (node, artifact)
+        CDM->>KV: Put SliceDesiredKey → goal LOADED
+        KV-->>NDM: Desired row
 
-        NDM->>NDM: Transition to LOADING
+        NDM->>KV: Put SliceObservedKey → LOADING
         NDM->>SS: Load artifact
         SS-->>NDM: Loaded
-        NDM->>KV: Put SliceNodeKey → LOADED
+        NDM->>KV: Put SliceObservedKey → LOADED
 
-        NDM->>NDM: Transition to ACTIVATING
+        KV-->>CDM: Observed LOADED
+        CDM->>KV: Put SliceDesiredKey → goal ACTIVE
+        KV-->>NDM: Desired row
+
+        NDM->>KV: Put SliceObservedKey → ACTIVATING
         NDM->>SS: Activate slice
-        Note over SS: Materialize deps,<br/>call start(),<br/>register endpoints
+        Note over SS: Materialize deps,<br/>call start()
         SS-->>NDM: Active
-        NDM->>KV: Put SliceNodeKey → ACTIVE
-        NDM->>KV: Put EndpointKeys
-        NDM->>KV: Put HttpNodeRouteKeys
+        NDM->>NDM: Register bridge, topics, streams,<br/>tasks, config, HTTP routes
+        NDM->>KV: One batch: ACTIVE + endpoints + subscriptions
     end
 
     CDM-->>Op: Deployment complete
 ```
 
-## ClusterDeploymentManager (CDM)
+`[mechanism: cluster/fsm2/Placement and Slices issue the goals; node/machine/Plans orders the node's writes and steps]`
 
-Runs on every node but only **activates on the leader**. Responsibilities:
+## ClusterFsm (leader)
 
-### Allocation
+The cluster deployment state machine (`deployment/cluster/fsm2`). It runs on the leader. It is the only writer of
+`SliceDesiredKey`, the goal (`LOADED`, `ACTIVE` or `UNLOADED`) for one (node, artifact) pair.
 
-When a blueprint changes, CDM computes instance-to-node allocation:
+### Placement
 
-```mermaid
-graph TB
-    BP["Blueprint:<br/>order-processor × 3"] --> Alloc["Allocation Engine<br/>(round-robin)"]
-    Alloc --> N1["Node 1: order-processor"]
-    Alloc --> N2["Node 2: order-processor"]
-    Alloc --> N3["Node 3: order-processor"]
-```
+- The audience of a target is its placement policy applied to the ready, non-draining cores and the placeable workers
+  of ACTIVE communities
+- **Least-loaded first**, ties by node id; scale-down takes from the most-loaded node first, down to `minInstances`
+- **Load before unload**: a displaced instance is retired only after the instances in the audience are ACTIVE
 
-- **Round-robin** distribution across available nodes
-- **ALL_OR_NOTHING** atomicity - if allocation cannot be satisfied, no partial deployment
-- Writes `SliceNodeKey` entries with `LOAD` state directly to KV-Store
-
-### Three-Phase Allocation
-
-```mermaid
-graph LR
-    P1["Phase 1: Truly empty nodes<br/>(no slices at all)"] --> P2["Phase 2: Nodes without<br/>this artifact<br/>(may have other slices)"]
-    P2 --> P3["Phase 3: Round-robin<br/>for remaining"]
-```
-
-This progressive strategy prefers spreading slices across empty nodes first, then nodes that don't already host this artifact, and finally falls back to round-robin.
+`[mechanism: cluster/fsm2/Placement]`
 
 ### Deployment Atomicity
 
 | Mode | Behavior |
 |------|----------|
-| **ALL_OR_NOTHING** (default) | All slices in a blueprint must succeed; any failure rolls back entire blueprint |
-| **BEST_EFFORT** | Each slice deploys independently; failures don't affect siblings |
+| **ALL_OR_NOTHING** (default) | A failed slice rolls back each open apply that declares it |
+| **BEST_EFFORT** | The failure is recorded in the blueprint's deployment outcome; sibling slices are not rolled back |
 
-`InFlightBlueprint` tracks progress per blueprint: `pendingSlices`, `activeSlices`, and `previousBlueprint` for rollback.
+`[mechanism: cluster/fsm2/Failures and Outcomes]`
 
 ### Reconciliation
 
-On leader activation (including failover), CDM performs full reconciliation:
-
-1. Scan all `SliceTargetKey` entries (desired state)
-2. Scan all `SliceNodeKey` entries (actual state)
-3. Identify drift: missing instances, orphaned instances, stale state
-4. Issue corrective commands to bring actual state in line with desired
+A reconcile pass re-derives what should be true from the committed rows: awaited targets, placement, drains, orphans,
+missed departures, goal/observation divergence and garbage collection. A pass runs only while the committed leader
+names this node. `[mechanism: cluster/fsm2/Reconcile]`
 
 ### Auto-Healing
 
 When a node departs the cluster:
 
-1. CDM detects node removal via topology change
-2. Cleans up `SliceNodeKey` entries for the departed node
-3. Cleans up `HttpNodeRouteKey` entries for the departed node
-4. Reallocates orphaned slice instances to surviving nodes
-5. Normal deployment flow follows for reallocated instances
+1. The leader records the departure (`NodeDepartureKey`) and, in the same transaction, removes the node's desired keys
+   and route keys
+2. After that record commits, it removes the node's observed rows
+3. The next reconcile pass places the missing instances on other nodes
 
-## NodeDeploymentManager (NDM)
+`[mechanism: cluster/fsm2/DepartureFlow]`
 
-Runs on every node. Watches KV-Store for `SliceNodeKey` changes specific to this node and executes the lifecycle locally.
+## NodeFsm (every node)
+
+The node deployment state machine (`deployment/node/machine`). It reads the `SliceDesiredKey` rows of its own node,
+runs the lifecycle locally and is the writer of the matching `SliceObservedKey` rows.
 
 ### State Machine
 
 ```mermaid
 stateDiagram-v2
-    [*] --> LOAD: CDM writes SliceNodeKey
+    [*] --> LOADING: goal LOADED or ACTIVE
 
-    LOAD --> LOADING: NDM starts download
     LOADING --> LOADED: Artifact ready
-    LOADING --> FAILED: Download error
+    LOADING --> FAILED: Load error or timeout
 
-    LOADED --> ACTIVATE: CDM requests activation
-    ACTIVATE --> ACTIVATING: NDM starts slice
+    LOADED --> ACTIVATING: goal ACTIVE
     ACTIVATING --> ACTIVE: Slice running,<br/>endpoints registered
     ACTIVATING --> FAILED: Startup error
 
-    ACTIVE --> DEACTIVATE: Scale down / Update
-    DEACTIVATE --> DEACTIVATING: NDM stops slice
+    ACTIVE --> DEACTIVATING: goal LOADED or UNLOADED
     DEACTIVATING --> LOADED: Slice stopped,<br/>endpoints removed
 
-    LOADED --> UNLOAD: Cleanup
-    FAILED --> UNLOAD: Cleanup
-    UNLOAD --> UNLOADING: NDM removes
-    UNLOADING --> [*]: Key deleted
+    LOADED --> UNLOADING: goal UNLOADED
+    FAILED --> UNLOADING: goal UNLOADED
+    UNLOADING --> [*]: Observed row removed
 
     note right of ACTIVE
         Endpoints registered
@@ -153,11 +137,12 @@ stateDiagram-v2
     end note
 
     note right of FAILED
-        Error logged
-        Awaits operator action
-        or auto-retry
+        Reason carried on
+        the DeploymentFailed event
     end note
 ```
+
+`[mechanism: node/machine/NodeFsm and Plans]`
 
 ### Transitional State Timeouts
 
@@ -168,7 +153,8 @@ stateDiagram-v2
 | `DEACTIVATING` | 30 seconds | Graceful shutdown |
 | `UNLOADING` | 2 minutes | Cleanup and removal |
 
-CDM detects stuck transitional states and may force-transition or escalate.
+The leader gives a goal that its observation does not reflect a bounded time, re-issues it twice, then retracts it
+and marks the node unresponsive. `[mechanism: cluster/fsm2/Divergence]`
 
 ### Lifecycle Hooks
 
@@ -192,18 +178,18 @@ stateDiagram-v2
     DRAINING --> SHUTTING_DOWN: Fatal error
 ```
 
-During **DRAINING**, CDM performs sequential eviction: one slice at a time, deploying a replacement on another node before unloading from the draining node.
+During **DRAINING**, the leader performs sequential eviction: one slice at a time, deploying a replacement on another node before unloading from the draining node.
 
 ### Activation Sequence
 
 ```mermaid
 sequenceDiagram
-    participant NDM as NodeDeploymentManager
+    participant NDM as NodeFsm
     participant SS as SliceStore
     participant Slice
     participant KV as KV-Store
 
-    NDM->>KV: SliceNodeKey → ACTIVATING
+    NDM->>KV: SliceObservedKey → ACTIVATING
     NDM->>SS: Activate slice
 
     SS->>SS: Materialize dependency handles
@@ -211,14 +197,13 @@ sequenceDiagram
 
     alt Any dependency unavailable
         SS-->>NDM: Activation failed
-        NDM->>KV: SliceNodeKey → FAILED
+        NDM->>KV: SliceObservedKey → FAILED
     else All dependencies available
         SS->>Slice: start() with timeout
         Slice-->>SS: Started
 
-        NDM->>KV: Put EndpointKeys (batch)
-        NDM->>KV: Put HttpNodeRouteKeys
-        NDM->>KV: SliceNodeKey → ACTIVE
+        NDM->>NDM: Publish HTTP routes
+        NDM->>KV: One batch: ACTIVE + EndpointKeys + subscriptions
     end
 ```
 
@@ -226,52 +211,43 @@ Dependencies are validated eagerly - if a required slice isn't available, activa
 
 ## Rolling Updates
 
-Zero-downtime deployments with traffic control:
+A rollout runs the old and new versions side by side. It does not split traffic by percentage yet ([what a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic)).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> PENDING: Start update
+    [*] --> DEPLOYED: Start rollout (routing value 0 to 1)
 
-    PENDING --> DEPLOYING: Deploy new version instances
-    DEPLOYING --> DEPLOYED: All new instances ACTIVE
+    DEPLOYED --> ROUTING: Canary promote records a stage
+    ROUTING --> ROUTING: Canary promote records the next stage
+    DEPLOYED --> PROMOTING: Promote records 100 % new
+    ROUTING --> PROMOTING: Promote records 100 % new
 
-    DEPLOYED --> ROUTING: Begin traffic shift
-    ROUTING --> ROUTING: Adjust weights
+    DEPLOYED --> COMPLETED: Complete keeps the new version
+    ROUTING --> COMPLETED: Complete keeps the new version
+    PROMOTING --> COMPLETED: Complete keeps the new version
 
-    ROUTING --> COMPLETING: Shift complete
-    COMPLETING --> COMPLETED: Old version drained
-
-    ROUTING --> ROLLING_BACK: Health check failed
-    COMPLETING --> ROLLING_BACK: Error detected
-    ROLLING_BACK --> ROLLED_BACK: Traffic restored to old version
-
-    note right of ROUTING
-        Weighted routing:
-        1:3 = 25% new
-        1:1 = 50/50
-        3:1 = 75% new
-    end note
+    DEPLOYED --> ROLLED_BACK: Rollback by operator
+    ROUTING --> ROLLED_BACK: Rollback by operator
+    PROMOTING --> ROLLED_BACK: Rollback by operator
 ```
 
-### Two-Stage Model
+The diagram leaves out transient and failure states.
 
-1. **Deploy**: New version instances deployed with 0% traffic
-2. **Route**: Traffic gradually shifted via `VersionRoutingKey` weights
+### Routing Value
 
-### Health Guardrails
+Each rollout stores a `new:old` routing value under `VersionRoutingKey`. It starts at `0:1`, and a final `promote` records `1:0`. The new version does real work from the start, whatever the value says.
 
-- Configurable `maxErrorRate` (e.g., 0.01 = 1%)
-- Configurable `maxLatencyMs`
-- Manual approval option (`requireManualApproval`)
-- Cleanup policy: `GRACE_PERIOD` or immediate
+### Health Settings
+
+`maxErrorRate`, `maxLatencyMs`, `requireManualApproval` and the cleanup policy are accepted with a rollout. Nothing evaluates the thresholds or acts on the cleanup policy, and every `promote` is manual.
 
 ### CLI Commands
 
 ```bash
 aether deploy org.example:order-processor:2.0.0 --rolling -n 3
-aether deploy promote <id>           # shift to next traffic stage
-aether deploy complete <id>          # 100% to v2, drain v1
-aether deploy rollback <id>          # Revert to v1
+aether deploy promote <id>           # record v2 as 100 % (not a traffic switch)
+aether deploy complete <id>          # finalize, keeping v2
+aether deploy rollback <id>          # restore v1 as the target
 ```
 
 ## Disruption Budget

@@ -62,6 +62,16 @@ class SourceComputeRegistryTest {
         assertThat(configs.get(1).compute()).containsEntry("region", "east-region");
     }
 
+    /// `[cluster.core] max_unavailable` is refused when an operator submits it; the stored copy must keep resolving.
+    @Test
+    void aStoredConfigCarryingTheRemovedMaxUnavailableKeyStillResolvesItsSources() {
+        var stored = CONFIG + "[cluster.core]\nmax_unavailable = 1\n";
+        var registry = SourceComputeRegistry.sourceComputeRegistry(() -> Option.some(value(stored)),
+                                                                   _ -> Result.success(EnvironmentIntegration.withCompute(new NoopProvider())));
+
+        assertThat(registry.resolve(SourceName.sourceName("west").unwrap()).isSuccess()).isTrue();
+    }
+
     /// G1-g relies on it: a DOCKER source's pool is filled by the LEADER, so the leader must be able to resolve a compute provider for it (the
     /// bootstrap overlay gives a docker node `socket_path = /var/run/docker.sock`). If this stops resolving, `--resume` could neither wait for the
     /// leader nor should it have stopped creating on Docker.

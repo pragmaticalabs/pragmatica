@@ -194,16 +194,16 @@ class ClusterTargetMixinTest {
         }
 
         @Test
-        void applyOverrides_skipsKeyOverride_whenKeyFileEmpty() throws IOException {
+        void applyOverrides_refusesAndInstallsNothing_whenKeyFileEmpty() throws IOException {
             writeRegistryWith("empty-key-cluster", "https://e:5150");
             writeApiKeyFile("empty-key-cluster", "   \n");
             var mixin = new ClusterTargetMixin();
             mixin.setClusterName("empty-key-cluster");
 
             mixin.applyOverrides()
-                 .onFailure(c -> fail("Expected success even with blank api-key file, got: " + c.message()));
+                 .onSuccess(_ -> fail("Expected a refusal for a blank api-key file"));
 
-            assertEquals("https://e:5150", ClusterHttpClient.ENDPOINT_OVERRIDE.get());
+            assertNull(ClusterHttpClient.ENDPOINT_OVERRIDE.get(), "A refused command must leave no endpoint override");
             assertNull(ClusterHttpClient.API_KEY_OVERRIDE.get(),
                        "Blank api-key contents must not install an empty override");
         }
@@ -218,7 +218,8 @@ class ClusterTargetMixinTest {
 
             assertEquals("saved-key",
                          ClusterTargetMixin.apiKeyOf(new ClusterRegistry.ClusterEntry("saved-cluster", "https://s:5150", none()))
-                                           .or("no key"));
+                                           .map(key -> key.or("no key"))
+                                           .or("refused"));
         }
 
         @Test
@@ -227,7 +228,8 @@ class ClusterTargetMixinTest {
 
             assertEquals("no key",
                          ClusterTargetMixin.apiKeyOf(new ClusterRegistry.ClusterEntry("Not_A_Cluster", "https://p:5150", none()))
-                                           .or("no key"));
+                                           .map(key -> key.or("no key"))
+                                           .or("refused"));
         }
     }
 

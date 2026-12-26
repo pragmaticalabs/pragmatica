@@ -106,6 +106,9 @@ public final class IngestSink implements BodySink {
     private Option<OpenFile> open = Option.none();
     private boolean aborted;
 
+    /// Tells the server storage moved ([BodySink#onProgress]); set before the first `accept`.
+    private volatile Runnable progressed = () -> {};
+
     private IngestSink(ContentStore store,
                        Body body,
                        Runnable permit,
@@ -135,6 +138,15 @@ public final class IngestSink implements BodySink {
                                  Refuse refuse,
                                  TimeSpan deleteBound) {
         return new IngestSink(store, body, permit, dispatch, refuse, deleteBound);
+    }
+
+    /// Progress is every stored block of the open writer, and every committed object (its catalog entry is the commit's
+    /// last write).
+    @Override
+    public Unit onProgress(Runnable listener) {
+        progressed = listener;
+
+        return unit();
     }
 
     @Override
@@ -230,6 +242,8 @@ public final class IngestSink implements BodySink {
     private Promise<OpenFile> opened(ObjectWriter writer, Event.FileStart part) {
         var file = new OpenFile(writer, part);
 
+        writer.onBlockStored(progressed);
+
         return register(file)
                ? Promise.success(file)
                : abandonWriter(writer);
@@ -267,6 +281,7 @@ public final class IngestSink implements BodySink {
 
         return file.writer()
                    .commit(Option.none())
+                   .withSuccess(_ -> progressed.run())
                    .flatMap(info -> recordFile(info,
                                                file.part()));
     }

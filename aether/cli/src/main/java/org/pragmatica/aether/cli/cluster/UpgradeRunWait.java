@@ -8,7 +8,7 @@ import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
-import org.pragmatica.json.JsonMapper;
+import org.pragmatica.aether.cli.CliJson;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 
@@ -19,9 +19,8 @@ import tools.jackson.databind.JsonNode;
 /// PAUSED (it needs an operator: waiting longer would only hide that), or the bound passes. A poll that fails (a leader change, a node
 /// being replaced under the endpoint) is not an outcome: the next poll tries again until the bound.
 sealed interface UpgradeRunWait {
-    JsonMapper MAPPER = JsonMapper.defaultJsonMapper();
-
-    record Completed(String targetVersion) implements UpgradeRunWait {}
+    /// `unseen` names the nodes the run ended without having seen upgraded; empty = every node was seen.
+    record Completed(String targetVersion, String unseen) implements UpgradeRunWait {}
 
     record Aborted(String reason) implements UpgradeRunWait {}
 
@@ -42,7 +41,7 @@ sealed interface UpgradeRunWait {
         var lastLine = "";
 
         while (true) {
-            var status = poll.get().flatMap(MAPPER::readTree);
+            var status = poll.get().flatMap(CliJson.mapper()::readTree);
 
             if (status.isSuccess()) {
                 var node = status.unwrap();
@@ -75,11 +74,27 @@ sealed interface UpgradeRunWait {
 
         return switch (node.path("state")
                            .asText("")) {
-            case "COMPLETED" -> Option.some(new Completed(node.path("targetVersion").asText("")));
+            case "COMPLETED" -> Option.some(new Completed(node.path("targetVersion").asText(""),
+                                                          node.path("reason").asText("")));
             case "ABORTED" -> Option.some(new Aborted(node.path("reason").asText("")));
             case "PAUSED" -> Option.some(new Paused(node.path("reason").asText("")));
             default -> Option.none();
         };
+    }
+
+    /// The warning a status answer deserves: a COMPLETED run that names nodes it did not see upgraded.
+    static Option<String> warning(JsonNode node) {
+        return decide(node).filter(Completed.class::isInstance)
+                     .map(Completed.class::cast)
+                     .filter(completed -> !completed.unseen()
+                                                    .isEmpty())
+                     .map(UpgradeRunWait::unseenWarning);
+    }
+
+    static String unseenWarning(Completed completed) {
+        return "Warning: the upgrade to " + completed.targetVersion()
+             + " completed, but the run did not see every node upgraded; " + completed.unseen()
+             + ". Check the version each of them runs.";
     }
 
     static String describe(JsonNode node) {

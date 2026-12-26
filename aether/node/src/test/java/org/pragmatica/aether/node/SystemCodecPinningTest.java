@@ -73,7 +73,8 @@ class SystemCodecPinningTest {
     /// 0..127 is pinned, 0..20 are the primitives, and a retired tag is never reused).
     ///
     /// `BatchCommitted` (#2045) is exempt like the refusals: a voter sends it only when its committed-batch ledger refuses a
-    /// proposal, none in steady state, and no one-byte slot is free to give it.
+    /// proposal, none in steady state, and no one-byte slot is free to give it. `CommittedOutcome` (#4333) is exempt with it: it
+    /// travels only inside a `BatchCommitted`.
     /// The transaction refusal (#3303 RA-2: `Refusal` and its `RefusalKind`) is exempt because no one-byte slot is free to give it
     /// (every slot 0..127 is pinned, the one unpinned slot 85 sits in the worker block, and two are needed). Its cost, stated: it
     /// rides a `TransactionResult` only when the leader REFUSED the transaction (an accepted one carries an empty Option, one byte),
@@ -175,6 +176,22 @@ class SystemCodecPinningTest {
                                                                  "org.pragmatica.consensus.drain.EndedAttempt",
                                                                  "org.pragmatica.consensus.drain.DeadLife");
 
+    /// The stream replication and forwarding messages, pinned inside the streams reservation (3170..3239), above the one-byte window.
+    private static final Set<String> STREAM_RPC_TYPES = Set.of("org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAppend",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.ReplicateAck",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRange",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FetchRangeResponse",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbe",
+                                                               "org.pragmatica.aether.stream.rpc.StreamRpc.FenceProbeResponse",
+                                                               "org.pragmatica.aether.stream.rpc.WireRecord",
+                                                               "org.pragmatica.aether.stream.rpc.MismatchHint",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppend",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardAppendReply",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardRead",
+                                                               "org.pragmatica.aether.stream.rpc.StreamForwardRpc.ForwardReadReply",
+                                                               "org.pragmatica.aether.stream.rpc.ForwardRefusal",
+                                                               "org.pragmatica.aether.stream.rpc.ForwardRefusal.Kind");
+
     /// The transaction-refusal exemption is exactly the two types ruled cold in #3303 RA-2; a third name cannot join it
     /// without this assertion being edited in the same diff.
     @Test
@@ -210,12 +227,27 @@ class SystemCodecPinningTest {
                                                               && SystemTags.TAGS.getOrDefault(name, 0) <= 3339));
     }
 
+    /// Core `Money` and `Currency` (#3010) are application value types, not protocol messages, so they are pinned in the 3370..3379
+    /// block and each costs two wire bytes per occurrence.
+    private static final Set<String> CORE_MONEY_TYPES = Set.of("org.pragmatica.lang.vo.Currency",
+                                                               "org.pragmatica.lang.vo.Money");
+
+    /// The money exemption names exactly the two pinned types: a renamed type must not leave a name that exempts nothing, a name
+    /// pinned outside 3370..3379 goes red, and a third name cannot join without this assertion being edited in the same diff.
+    @Test
+    void coreMoneyExemption_isExactlyTheTwoPinnedTypes() {
+        assertEquals(Set.of("org.pragmatica.lang.vo.Currency", "org.pragmatica.lang.vo.Money"), CORE_MONEY_TYPES);
+        assertTrue(CORE_MONEY_TYPES.stream().allMatch(name -> SystemTags.TAGS.getOrDefault(name, 0) >= 3370 && SystemTags.TAGS.getOrDefault(name,
+                                                                                                                                            0) <= 3379));
+    }
+
     @Test
     void hotProtocolTypes_fitInTheOneByteWindow() {
         var hot = SystemTags.TAGS.entrySet()
                                  .stream()
                                  .filter(entry -> !entry.getKey().endsWith(".SyncRejected") && !entry.getKey().endsWith(".HelloRefused")
                                                   && !entry.getKey().endsWith(".BatchCommitted")
+                                                  && !entry.getKey().endsWith(".CommittedOutcome")
                                                   && !entry.getKey().endsWith(".IdentityRefused")
                                                   && !entry.getKey().endsWith(".AppGossip")
                                                   && !entry.getKey().endsWith(".LeaderPreVoteRequest")
@@ -227,8 +259,10 @@ class SystemCodecPinningTest {
                                                   && !CONTROL_LOG_FORWARD.contains(entry.getKey())
                                                   && !W_OBS_REPLICA_FEED.contains(entry.getKey())
                                                   && !DRAIN_LEDGER_TYPES.contains(entry.getKey())
+                                                  && !STREAM_RPC_TYPES.contains(entry.getKey())
                                                   && !KV_TRANSACTION_REFUSAL.contains(entry.getKey())
                                                   && !KV_FENCED_WRITE.contains(entry.getKey())
+                                                  && !CORE_MONEY_TYPES.contains(entry.getKey())
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.provenance.")
                                                   && !entry.getKey().startsWith("org.pragmatica.aether.stream.forward.ReadRefusal"))
                                  .filter(entry -> !RETIRED_IN_HOT_PACKAGES.contains(entry.getKey()))

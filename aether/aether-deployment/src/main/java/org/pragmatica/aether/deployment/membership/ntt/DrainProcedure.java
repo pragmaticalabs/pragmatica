@@ -10,6 +10,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
 import org.pragmatica.lang.Contract;
@@ -21,6 +22,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -45,7 +47,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// ```text
 ///   INACTIVE  ── initiate(reason) ─────▶  DRAINING  ── performExit() ──▶  EXITED
 ///                                             │
-///                                             └── re-trigger → no-op (single-shot)
+///                                             └── re-trigger → no-op (single-shot), except that the first
+///                                                 CORE_ABSENCE may bring the end of the drain forward (#3374)
 /// ```
 ///
 /// **Invariants.**
@@ -56,8 +59,10 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///     both funnel through `performExit()`'s `DRAINING → EXITED` CAS. The tracker-quiesced fork
 ///     additionally waits on the graceful-departure push (issue #427) via a two-flag gate; the
 ///     grace-deadline fork ignores both flags, so the push can never gate the halt beyond grace.
-///     The push gets a [DrainWindow] whose deadline is the drain start plus the grace, less a halt
-///     slack (#2034), so it resolves, and reports its [DepartureOutcome], before the grace fork fires.
+///     The push gets a [DrainWindow] whose deadline is the end of the drain as known when the push starts, less a
+///     halt slack (#2034), so it resolves, and reports its [DepartureOutcome], before the grace fork fires. That end is
+///     the drain start plus the grace, or the end core absence set if that is earlier (#3374). A core absence that
+///     arrives while the push runs ends the drain before the push's deadline: no outcome is reported then.
 ///   - No KV / consensus dependency. A partition victim cannot rely on consensus to drain
 ///     itself; the procedure runs purely off node-local state.
 ///   - The SWIM `LEAVE` emit is wrapped in a no-throw guard at the caller (`Runnable`).
@@ -66,6 +71,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 public final class DrainProcedure {
     private static final Logger log = LoggerFactory.getLogger(DrainProcedure.class);
     private static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
+    /// One instance, because [#coreAbsenceEndNanos] is compared and set by reference.
+    private static final Option<Long> NO_CORE_ABSENCE = Option.none();
     /// The default hold answer: today's quiesced exit, until a source is bound.
     private static final Supplier<HoldAnswer> NOT_HELD = () -> HoldAnswer.NOT_HELD;
 
@@ -120,6 +127,8 @@ public final class DrainProcedure {
     /// event subject.
     private volatile long drainStartNanos;
     private volatile long drainStartMillis;
+    /// When the core-absence grace ends (monotonic), set by the first [DrainReason#CORE_ABSENCE] of this drain and never changed after.
+    private final AtomicReference<Option<Long>> coreAbsenceEndNanos = new AtomicReference<>(NO_CORE_ABSENCE);
 
     /// How the departure push ended; empty until it settles (and for ever if the grace fork halts first).
     private final AtomicReference<Option<DepartureOutcome>> departureOutcome = new AtomicReference<>(Option.none());
@@ -302,23 +311,81 @@ public final class DrainProcedure {
     /// decided to halt itself). The reason decides whether data moves ([#pushFor]): only a
     /// `COMMANDED` drain pushes departure data; every other reason is a local halt that stops
     /// serving and exits with the node's copies intact.
+    ///
+    /// One re-entry counts (#3374, C-3374-WAIT): whichever reason started the drain, the first `CORE_ABSENCE` ends it within
+    /// [ClusterTimeouts#CORE_ABSENCE_DRAIN_GRACE], because the core may already be re-placing this worker's slices.
     @Contract
     public void initiate(DrainReason reason) {
-        if (!state.compareAndSet(DrainState.INACTIVE, DrainState.DRAINING)) {
-            return;
+        if (state.compareAndSet(DrainState.INACTIVE, DrainState.DRAINING)) {
+            startDrain(reason);
         }
 
-        drainStartNanos = System.nanoTime();
-        drainStartMillis = System.currentTimeMillis();
+        if (reason == DrainReason.CORE_ABSENCE) {
+            endWithinCoreAbsenceGrace();
+        }
+    }
+
+    private void startDrain(DrainReason reason) {
+        drainStartNanos = Time.nanos();
+        drainStartMillis = Time.millis();
         initiatedReason.set(reason);
         episodePush.set(pushFor(reason));
-        log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, grace={}ms",
+        log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, configured grace={}ms",
                  reason,
                  drainTimeout.millis());
         emitDrainInitiatedSafely(reason);
         tracker.setAcceptingNewWork(false);
         tracker.onAllDrained(this::onTrackerDrained);
         SharedScheduler.schedule(this::onGraceExpired, drainTimeout);
+    }
+
+    /// Adds a second grace timer and leaves the first one running, so the drain ends at the earlier of the two and is never lengthened,
+    /// also when this races the start of the drain. The later timer finds the drain `EXITED` and does nothing. A departure push that
+    /// starts later gets the time that is left ([#departureWindow]). One already running is cut at the new end, if that is the
+    /// earlier one: its own window was longer, and the exit does not wait for it.
+    private void endWithinCoreAbsenceGrace() {
+        var grace = ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE;
+        var end = Time.nanos() + grace.nanos();
+
+        if (state.get() != DrainState.DRAINING || !coreAbsenceEndNanos.compareAndSet(NO_CORE_ABSENCE, Option.some(end))) {
+            return;
+        }
+
+        log.warn("DrainProcedure: core absent — the drain ends in {}ms at the latest", grace.millis());
+        warnIfDepartureIsCut(end);
+        SharedScheduler.schedule(this::onGraceExpired, grace);
+    }
+
+    /// A push cut by the exit never settles, so [#onPushSettled] cannot warn of the data it leaves at risk. Core absence cuts the
+    /// departure only if its end is before the configured one. `drainStartNanos` is read after `trackerDrained` is seen true, so it
+    /// is set. `pushSettled` covers every departure leg, so a departure that only waits for the movement leg is warned about too.
+    /// The core-absence end is set before `trackerDrained` is read here, and [#onTrackerDrained] sets `trackerDrained` before the
+    /// push reads that end, so a push with the longer window is always seen. A push that starts at the same moment may be warned
+    /// about although it got the shorter one.
+    private void warnIfDepartureIsCut(long coreAbsenceEnd) {
+        if (trackerDrained.get() && !pushSettled.get() && coreAbsenceEnd - (drainStartNanos + drainTimeout.nanos()) < 0) {
+            log.warn("DrainProcedure: the departure is still running and ends with the drain — sole-copy DHT chunk(s) the push has not "
+                    + "confirmed by then may be lost");
+        }
+    }
+
+    /// The window of a push that starts now. It ends [#HALT_SLACK] before the drain does: at the configured grace, or at the
+    /// core-absence grace if that ends earlier. The core-absence end is read once, so the deadline and its cause always agree.
+    private DrainWindow departureWindow() {
+        var configuredEnd = drainStartNanos + drainTimeout.nanos();
+
+        return coreAbsenceEndNanos.get()
+                                  .filter(end -> end - configuredEnd < 0)
+                                  .map(end -> DrainWindow.coreAbsenceWindow(end - HALT_SLACK.nanos(),
+                                                                            drainStartMillis,
+                                                                            this::hasExited))
+                                  .or(() -> DrainWindow.drainWindow(configuredEnd - HALT_SLACK.nanos(),
+                                                                    drainStartMillis,
+                                                                    this::hasExited));
+    }
+
+    private boolean hasExited() {
+        return state.get() == DrainState.EXITED;
     }
 
     /// M-A (membership.md section 7.2): a node pushes departure data only under a COMMANDED drain, where the committed authority
@@ -343,9 +410,7 @@ public final class DrainProcedure {
     }
 
     private Promise<DepartureOutcome> runDeparturePushSafely() {
-        var window = DrainWindow.drainWindow(drainStartNanos + drainTimeout.nanos() - HALT_SLACK.nanos(),
-                                             drainStartMillis,
-                                             () -> state.get() == DrainState.EXITED);
+        var window = departureWindow();
 
         return Result.lift(Causes::fromThrowable,
                            () -> episodePush.get()
@@ -377,9 +442,11 @@ public final class DrainProcedure {
     }
 
     /// Whether this node is dissolving because it lost the core (`CORE_ABSENCE`, #590): a self-initiated fence, not a
-    /// catch-up (#2439). False for every other reason, `COMMANDED` and `QUORUM_LOSS` included.
+    /// catch-up (#2439). True also once a core absence arrived during a drain that another reason started (#3374). False for every
+    /// other reason, `COMMANDED` and `QUORUM_LOSS` included, as long as none arrived.
     public boolean isCoreAbsenceDrain() {
-        return state.get() != DrainState.INACTIVE && initiatedReason.get() == DrainReason.CORE_ABSENCE;
+        return state.get() != DrainState.INACTIVE && (initiatedReason.get() == DrainReason.CORE_ABSENCE || coreAbsenceEndNanos.get()
+                                                                                                                              .isPresent());
     }
 
     /// Current observability state. Exposed for `/api/status` projections and tests.

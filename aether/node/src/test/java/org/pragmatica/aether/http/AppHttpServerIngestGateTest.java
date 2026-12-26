@@ -10,6 +10,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
@@ -46,6 +48,7 @@ import org.pragmatica.aether.stream.SystemStreamFactories;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.serialization.SliceCodec;
+import org.pragmatica.testing.PollUntil;
 import org.pragmatica.utility.warning.OperatorWarning;
 import org.pragmatica.utility.warning.OperatorWarningCode;
 import org.pragmatica.utility.warning.OperatorWarningSink;
@@ -60,6 +63,7 @@ import org.pragmatica.aether.http.adapter.RouteDecorator;
 import org.pragmatica.aether.http.adapter.SliceRouter;
 import org.pragmatica.aether.http.handler.HttpRequestContext;
 import org.pragmatica.storage.LocalDiskTier;
+import org.pragmatica.storage.MemoryTier;
 import org.pragmatica.storage.StorageInstance;
 import org.pragmatica.storage.StorageTier;
 import org.pragmatica.aether.http.handler.HttpResponseData;
@@ -885,6 +889,8 @@ class AppHttpServerIngestGateTest {
         private String readResponse(Socket socket) {
             var out = new ByteArrayOutputStream();
             var buffer = new byte[4096];
+            var started = System.nanoTime();
+            var ending = "end of stream";
 
             try {
                 int read;
@@ -897,9 +903,12 @@ class AppHttpServerIngestGateTest {
                 }
             } catch (IOException e) {
                 // reset after the answer: what arrived is what counts
+                ending = e.toString();
             }
 
-            return out.toString(StandardCharsets.ISO_8859_1);
+            return out.size() > 0
+                   ? out.toString(StandardCharsets.ISO_8859_1)
+                   : "no response: " + ending + " after " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms";
         }
 
         private boolean finalResponseComplete(String text) {
@@ -925,12 +934,15 @@ class AppHttpServerIngestGateTest {
             }
         }
 
+        /// The status of the first line. An exchange that produced no status fails here, naming how it ended: a number
+        /// standing for "nothing was answered" would hide the cause.
         private int status(String text) {
             var parts = text.lines().findFirst().orElse("").split(" ");
 
-            return parts.length > 1
-                   ? Integer.parseInt(parts[1])
-                   : -1;
+            assertThat(parts[0]).as("the server answered a status line; the exchange produced: '%s'", text)
+                                .startsWith("HTTP/");
+
+            return Integer.parseInt(parts[1]);
         }
     }
 
@@ -999,7 +1011,8 @@ class AppHttpServerIngestGateTest {
         public Reply postSteady(String path, String key) throws Exception {
             var answer = H3Probe.exchange(port, stream -> {
                 stream.write(headers(path, Option.some(key), 100_000));
-                for (int index = 0; index < 60 && stream.isActive(); index++) {
+                // Ends with the answer: the server's STOP_SENDING leaves this client's stream active.
+                for (int index = 0; index < 60 && stream.isActive() && !stream.isInputShutdown(); index++) {
                     stream.writeAndFlush(new DefaultHttp3DataFrame(Unpooled.wrappedBuffer(new byte[2048])));
                     Thread.sleep(100);
                 }
@@ -1253,11 +1266,19 @@ class AppHttpServerIngestGateTest {
     }
 
     private void aRouteMayDeclareMoreFilesThanTheDecodersDefaultCap(Protocol protocol) throws Exception {
+        contentTier = _ -> memoryContent();
         start(protocol, defaults(), 10 * MIB);
 
         assertThat(statusOf(protocol, "/api/manyfiles/", multipart(filesOf(150)))).as("150 files, limit 200").isEqualTo(200);
         assertThat(statusOf(protocol, "/api/manyfiles/", multipart(filesOf(250)))).as("250 files, limit 200").isEqualTo(413);
         assertThat(served.get()).isEqualTo(1);
+    }
+
+    /// Content storage held in memory, for a many-file upload whose subject is not the disk. On disk every file of the
+    /// body is a block written and forced on its own, one after another: 150 of them take seconds on a quiet host, and a
+    /// loaded one outlasts the client's read bound.
+    static StorageTier memoryContent() {
+        return MemoryTier.memoryTier(64L * MIB);
     }
 
     static Part[] filesOf(int count) {
@@ -1591,13 +1612,21 @@ class AppHttpServerIngestGateTest {
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, 3L * 1024 * MIB).status()).as("3 GiB").isEqualTo(413);
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, 4L * 1024 * MIB).status()).as("exactly what the route declares").isEqualTo(413);
         assertThat(client.postDeclaredOnly("/api/huge/", KEY_A, Long.MAX_VALUE).status()).as("a length that would overflow an int a thousand times").isIn(400, 413);
-        assertThat(uploadAdmissionOf().inFlight()).as("every refusal returned its permit").isZero();
-        assertThat(uploadAdmissionOf().reservedBytes()).as("and its reserved bytes").isZero();
+        awaitReturned(() -> uploadAdmissionOf().inFlight(), 0, "every refusal returned its permit");
+        awaitReturned(() -> uploadAdmissionOf().reservedBytes(), 0, "and its reserved bytes");
         assertThat(client.post("/api/huge/", Option.some(KEY_A), 1024, Mode.DECLARED).status()).as("control: a small body on the same route").isEqualTo(200);
     }
 
+    private static final Duration RETURN_BOUND = Duration.ofSeconds(30);
+
     UploadAdmission uploadAdmissionOf() {
         return ((AppHttpServerAdapter) server).uploadAdmissionForTest();
+    }
+
+    /// The server may return a permit and its bytes after the client holds the answer (#4677): waits, within a bound, for
+    /// the count to reach `expected`; one that is never returned fails with `description`.
+    void awaitReturned(LongSupplier count, long expected, String description) {
+        PollUntil.pollUntil(count::getAsLong, current -> current == expected, RETURN_BOUND).assertMet(description);
     }
 
     @Test
@@ -1630,7 +1659,7 @@ class AppHttpServerIngestGateTest {
         assertThat(codesOf(warnings)).containsExactly(EXHAUSTED, BUDGET_RESTORED);
         assertThat(warnings.getFirst().subject()).isEqualTo("ingest-gate-node");
         assertThat(warnings.getFirst().message()).contains("max_in_flight_size").contains("20");
-        assertThat(uploadAdmissionOf().reservedBytes()).as("nothing stays reserved").isZero();
+        awaitReturned(() -> uploadAdmissionOf().reservedBytes(), 0, "nothing stays reserved");
     }
 
     @Test
@@ -1662,7 +1691,7 @@ class AppHttpServerIngestGateTest {
 
         assertThat(client.postDeclaredOnly("/api/upload/", KEY_A, 1024L * MIB).status())
             .as("40 + 100 fits 150, so the answer is the size refusal, and not the budget's").isEqualTo(413);
-        assertThat(uploadAdmissionOf().reservedBytes()).as("the refusal returned its bytes; the held ones remain").isEqualTo(40L * MIB);
+        awaitReturned(() -> uploadAdmissionOf().reservedBytes(), 40L * MIB, "the refusal returned its bytes; the held ones remain");
         fortyMiB.run();
         assertThat(uploadAdmissionOf().reservedBytes()).isZero();
     }

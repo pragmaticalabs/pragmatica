@@ -34,6 +34,9 @@ public class CheckCommand implements Callable<Integer> {
     @picocli.CommandLine.Option(names = {"--mode"}, description = "JBCT mode for this run, overriding jbct.toml and --config: business, infrastructure, format-only or disabled")
     String mode;
 
+    @picocli.CommandLine.Option(names = {"--threads"}, description = "Number of files processed at the same time (default: 4, or the number of processors when lower)")
+    Integer threads;
+
     /// The exit status when the plan holds no file: unchanged from before the run printed its own lines.
     static final int NOTHING_COLLECTED_EXIT = 0;
 
@@ -48,7 +51,11 @@ public class CheckCommand implements Callable<Integer> {
             return CliConfig.CONFIG_ERROR_EXIT;
         }
 
-        var performed = runSeam.apply(planned.unwrap(), Invocation.check(Surface.CLI));
+        var plan = planned.unwrap();
+        var performed = Invocation.check(Surface.CLI)
+                                  .withThreads(Option.option(threads),
+                                               CliRoots.THREADS_FLAG)
+                                  .flatMap(invocation -> runSeam.apply(plan, invocation));
 
         return CliRoots.finish(performed, verbose, NOTHING_COLLECTED_EXIT);
     }

@@ -36,11 +36,12 @@ import static org.awaitility.Awaitility.await;
 class HierarchicalWorkerFormationTest {
     private static final TimeSpan BUDGET = TimeSpan.timeSpan(120).seconds();
 
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
     private EmberCluster cluster;
 
     @BeforeAll
     void start() {
-        cluster = EmberCluster.emberCluster(3, 28400, 28500, 28600, "hierarchy");
+        cluster = EmberCluster.emberCluster(3, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "hierarchy");
         LifecycleAwait.settled("start hierarchy cluster", cluster, cluster.start());
         await().atMost(BUDGET.millis(), TimeUnit.MILLISECONDS).until(() -> cluster.currentLeader()
                                                                                   .isPresent());
@@ -99,6 +100,9 @@ class HierarchicalWorkerFormationTest {
                        TimeUnit.MILLISECONDS)
              .until(() -> announcement(community).filter(value -> value.communityTerm() > previous.communityTerm() && survivors.contains(value.governorId()))
                                       .isPresent());
+        // #4408: a dead governor is replaced because it left the roster; recovery after the absence window replaces a rostered one.
+        assertThat(directive(previous.governorId()).isEmpty()).as("the dead governor left the roster before it was replaced")
+                  .isTrue();
         await().atMost(BUDGET.millis(),
                        TimeUnit.MILLISECONDS)
              .until(() -> leader().membershipFsm()

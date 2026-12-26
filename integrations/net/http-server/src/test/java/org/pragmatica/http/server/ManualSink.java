@@ -43,6 +43,19 @@ final class ManualSink implements BodySink {
     private Option<HttpRequest> completed = Option.none();
     private Option<ResponseWriter> writer = Option.none();
     private int maxPending;
+    private Runnable progressed = () -> {};
+
+    @Override
+    public Unit onProgress(Runnable listener) {
+        progressed = listener;
+
+        return unit();
+    }
+
+    /// Reports storage progress, as a sink does when one of its writes completes.
+    void progress() {
+        progressed.run();
+    }
 
     @Override
     public Promise<Unit> accept(ByteBuffer chunk) {

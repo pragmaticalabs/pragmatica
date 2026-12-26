@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
 
 /// #2539: an append that races or follows [AppendLog#close] resolves to a committed record or to the typed `WAL_CLOSED` cause
 /// -- never to a generic `WAL append failed: null`, and never by fail-stopping the log (which logs an error and writes
@@ -428,6 +429,7 @@ class AppendLogCloseAppendTest {
     }
 
     private static void assertRefusedClosed(Result<Unit> result, AppendLog wal, Path path) {
+        assertThat(tailIndexClosed(wal)).as("close() closes the tail index, whoever set the closed state (#4547)").isTrue();
         assertThat(result.<String>fold(Cause::message, _ -> "accepted")).isEqualTo(WAL_CLOSED_MESSAGE);
         assertThat(wal.failStopped()).as("a closed log is not fail-stopped").isFalse();
         assertThat(Files.exists(AppendLog.failStopMarkOf(path))).as("a closed log writes no mark").isFalse();
@@ -471,6 +473,18 @@ class AppendLogCloseAppendTest {
 
         field.setAccessible(true);
         return field.get(wal);
+    }
+
+    private static boolean tailIndexClosed(AppendLog wal) {
+        try {
+            var index = fieldUnchecked(wal, "tailIndex");
+            var disabled = index.getClass().getDeclaredField("disabled");
+
+            disabled.setAccessible(true);
+            return disabled.getBoolean(index);
+        } catch (ReflectiveOperationException e) {
+            return fail(e);
+        }
     }
 
     private static Object fieldUnchecked(AppendLog wal, String name) {

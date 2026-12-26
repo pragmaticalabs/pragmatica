@@ -1,0 +1,4 @@
+### Changed (2026-12-23 — #2981: stream partition metadata carries a revision)
+- **`PartitionMetaValue` gains `long revision`, and a write is admitted only at the committed revision + 1.** The other components can return to an earlier value (a replica joins the in-sync set, falls behind, is removed), so a delayed duplicate of the join matched again and would have re-admitted the replica without the records written meanwhile. The state machine now refuses it. [verified: `StreamsPartitionMetaValueGuardTest`]
+- **A first write is admitted at any revision, and a restore from backup keeps the backed-up one**; the next step must follow it. [verified: `StreamsPartitionMetaValueGuardTest`, `BackupRestoreCoordinatorTest`]
+- The wire and backup encoding of the value changes by the added field. The wire generation and the backup format version stay as they are: no production code writes this value yet.

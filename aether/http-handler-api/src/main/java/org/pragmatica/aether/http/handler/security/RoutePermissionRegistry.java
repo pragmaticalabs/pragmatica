@@ -38,7 +38,6 @@ public sealed interface RoutePermissionRegistry {
                                                      "/api/v1/canary",
                                                      "/api/v1/blue-green",
                                                      "/api/v1/rolling-update",
-                                                     "/api/v1/ab-tests",
                                                      "/api/v1/scale",
                                                      "/api/v1/scheduled-tasks",
                                                      "/api/v1/controller",

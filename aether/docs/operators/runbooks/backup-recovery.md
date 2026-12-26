@@ -62,6 +62,10 @@ NodeIds with empty state is not a supported restart mode (#1543).
    leader failover (the split resumes once both versions are ACTIVE on the new nodes); promote, rollback
    and complete work on it `[verified: DeploymentRestoreReloadTest, unit level]`.
 
+**Check the API keys after a restore.** A restore brings keys back as they were backed up, so check the key
+list afterwards (`aether cluster list-keys`) and revoke again any key that was revoked after that backup. If
+no stored ADMIN key is valid, see [below](#when-no-stored-admin-key-is-valid).
+
 **What the restore changes on the way in** (the only normalisation, in `BackupRestoreCoordinator.normalised`):
 
 | Entry | Restored as | Why |
@@ -93,15 +97,24 @@ NodeIds with empty state is not a supported restart mode (#1543).
   their index lived in the old nodes' metadata snapshots; not tested]`
 - DHT artifact caches are node-local and re-fetch from the artifact repository.
 
-**When the restore cannot read the backup** (remote unreachable, head undecodable): the cluster stays up
+**When the restore cannot read the backup, or the backup holds a value it may not install** (remote unreachable, head undecodable, value inadmissible): the cluster stays up
 and GATED — no fresh boot, no crash loop. A `BACKUP_RESTORE_BLOCKED` warning names the remote, the step that failed and the
 exits; the restore retries with backoff capped at 60 s, and a new warning follows whenever the step or the marker state changes (the exception: a failure that lands after a committed decision other than `IN_PROGRESS` is logged at debug and raises no warning). The
 steps it can name: `source unreachable` (preparing the local repository or fetching the backup ref), `ref unresolved`,
 `backup vanished` (the source holds no backup branch), `commit unreadable` (`git show` of the commit failed: a missing
-object and a git failure look the same here), `document undecodable`, `history unreadable` (the backup history reachable
+object and a git failure look the same here), `document undecodable`, `value inadmissible` (see below), `history unreadable` (the backup history reachable
 from the ref) and `incarnation missing`. The warning does not predict whether a retry or a fix at the source will clear
 the block: the restore cannot tell whether a missing or undecodable object can be repaired at the source. Which exits it
 names depends on one fact only, whether the restore has committed its `IN_PROGRESS` marker:
+
+**`value inadmissible`**: the document decodes, but holds at least one value that is no legal state, for example a stream
+definition with no partitions. The warning names each such entry as `key: reason`. Every read by the restore, a resumed one
+included, judges the whole document before it submits anything. With no marker, nothing is installed and no marker is
+committed; a backup head that holds only legal values is restored by a later retry. Under a committed marker, that pass
+submits nothing more, and chunks an earlier leader installed stay. The marker pins the commit, so fixing the branch head
+does not help a marked restore: use the cold start below, even though the warning also names a retry. This check covers
+the values' legality only; other refusals can still stop a restore between chunks (`backup-restore-rejected`)
+`[verified: BackupRestoreCoordinatorTest.ColdRestorePartitionMetaTest; one process, not a multi-node cluster]`.
 
 - **No marker** (the warning says "No restore marker is committed"): the restore has not started. Fix what the failed step
   names; the next retry reads the source again. Or restart with `[backup] restore = "fresh"` to skip the restore and abandon
@@ -188,6 +201,60 @@ configuration that enables it), it keeps the committed setting, commits nothing,
 once per leadership term). It raises `BACKUP_CONFIG_RESTORED` (INFO, only after the warning) when it stops leading. It does not
 refuse the decision: that would hold the restore gate closed and refuse every cluster-state write for as long as the node leads.
 Fix it by restarting the node with the cluster's `[backup]`, or by moving leadership to a node that has it.
+
+**Whether the cluster has a remote is one committed setting (#2981).** The leader commits it from its own `[backup]`: over no setting it
+writes what it has, over `NO_REMOTE` a leader with a remote writes `REMOTE`, and over `REMOTE` nobody writes. A first leader that lacks
+the remote by mistake therefore records `NO_REMOTE` until a node with the remote leads. Every node whose own `[backup]` differs logs
+`BACKUP_REMOTE_SETTING_DIFFERS` once per leadership `[verified: BackupRemoteRegistrarTest]`.
+Once the cluster is recorded as having a remote, this version has no command that turns it off; a cluster whose remote was removed on purpose keeps the warning.
+The setting is not part of a backup, so a cold start of the whole cluster clears it, and the first leader afterwards commits its own `[backup]` again.
+Restarting some of the nodes while the others keep the cluster running does not clear it.
+
+## When no stored ADMIN key is valid
+
+The leader creates the bootstrap admin key only when it finds no record of it and no `ADMIN` key record. A stored
+record is final while the cluster has it: a key that was revoked or has expired stays so, and no new bootstrap admin
+key is created beside it. The cluster has the record only while it keeps running or restores a backup that holds it.
+After a whole-cluster restart that brings no record back, the leader creates the key again, and because the key is
+derived from the cluster secret it is **the same key, valid as `ADMIN` again**, unless the cluster secret was changed.
+A restore of a backup taken before the revocation brings the key back as valid too
+(see [Check the API keys after a restore](#restarting-a-whole-cluster--a-regular-start-then-the-restore)).
+
+When the stored records include no valid `ADMIN` key, a node logs one `WARN` that names the way back. It logs it the
+first time it becomes leader after its start, not at the moment of the revocation:
+
+1. Declare a key with role ADMIN in the configuration file of **every node**, workers included:
+
+   ```toml
+   [app-http.api-keys.my-admin-key-value]
+   name = "recovery-admin"
+   roles = ["service"]
+   authorization_role = "ADMIN"
+   ```
+
+2. Bring every node up with that file. A node id never returns, so this is not a restart in place:
+   - with a valid key of role OPERATOR, stored or from the configuration files: replace the nodes one at a time, the
+     leader last. For each one, call `POST /api/v1/nodes/replace/<node-id>` with the body
+     `{"replacement": "<fresh id>"}`, then start the new node yourself under that id with the new file (see
+     [deployment](deployment.md)). Do not leave the body out: a node that the leader provisions does not get the file you
+     edited. The cluster keeps its quorum;
+   - without one: restart the whole cluster [as above](#restarting-a-whole-cluster--a-regular-start-then-the-restore).
+     The replacement call itself takes role OPERATOR, so there is no key to start it with.
+3. Create a stored ADMIN key with it (`POST /api/v1/cluster/keys`) and check that it works. The declared key stays
+   valid on every node that has it in its file, so take it out of the files at the next replacement of the nodes.
+
+**While only some nodes have the entry, the key is refused at times (`401 Invalid API key`), depending on which node
+owns the request.** This is not a wrong key: each node checks the key against its own file. The refusing node logs a
+`WARN` with the sending node and the request id, at most one per sending node per minute, with a count of the rest.
+To find the key id, first set the log level of `org.pragmatica.aether.audit` to DEBUG on the sending node (it is WARN
+by default), then take the request id of the next `WARN` and look for it in the sending node's `MGMT_ACCESS` lines.
+Raising the level does not bring back the line of a request that was already refused. A key that no node knows is refused by the node that
+receives the request, before any forward: this `WARN` appears only for a key that the receiving node accepts and the
+owning node does not.
+
+`[verified: EmberConfigAdminKeyRecoveryTest on three core nodes: the whole-cluster restart, and replacement one at a time
+by new nodes that have the entry. The call with a replacement id and starting that node by hand: read from the code, not
+run. Workers: from the code only]`
 
 ## Storage metadata snapshots — a separate mechanism, per node, per storage instance
 
@@ -305,7 +372,7 @@ The exit abandons the rc4 backup, and the cluster starts empty (no state, keys o
 3. Start the nodes with `[backup] restore = "fresh"`.
 4. Re-apply blueprints and config. The backup is change-triggered, so the first flush follows the first cluster-state write.
 5. Confirm the first flush writes: the new repository's head commit exists.
-6. After the new backup is confirmed, set `[backup] restore` back to `auto` and restart. `restore` is read on every cold start that finds no cluster state (`BackupRestoreCoordinator.route` `:412-424`): a node that still says `fresh` skips the restore and starts empty instead of reading the new backup, and its own backup is then GATED (`BACKUP_GATED`) against the head of the previous lineage until `aether backup declare-genesis`. A cluster that already holds state ignores `restore` (`EXISTING_STATE`), so forgetting this step shows only at the next cold start `[unverified: not run; code read of route()]`.
+6. After the new backup is confirmed, set `[backup] restore` back to `auto` and restart. `restore` is read on every cold start that finds no cluster state (`BackupRestoreCoordinator.route` `:541-554`): a node that still says `fresh` skips the restore and starts empty instead of reading the new backup, and its own backup is then GATED (`BACKUP_GATED`) against the head of the previous lineage until `aether backup declare-genesis`. A cluster that already holds state ignores `restore` (`EXISTING_STATE`), so forgetting this step shows only at the next cold start `[unverified: not run; code read of route()]`.
 
 Starting with `restore = "fresh"` against the OLD remote, without step 2, is not an exit. The cluster opens its gate, but the backup stays
 `HEAD_UNREADABLE` (`BACKUP_REMOTE_UNREADABLE`): the flush refuses to write over a head it cannot decode, and `aether backup declare-genesis`
@@ -318,7 +385,7 @@ offered for this case. One control run restored a backup written by rc5 into the
 |------|---------|-----------------|
 | `BACKUP_GATED` | The head belongs to another lineage | Restore it, or `aether backup declare-genesis` to make this cluster the head |
 | `BACKUP_FORKED` | Another cluster (a different incarnation id) holds the head at this cluster's own lineage and incarnation (two clusters restored from the same backup) | Retire one cluster; run `aether backup declare-genesis` on the one whose state continues |
-| `backup-restore-blocked` (cluster event, CRITICAL) | A cold start cannot read the backup; cluster-state writes stay refused until it can (#1533). The warning names the failed step | No marker committed (the warning says "No restore marker is committed"): fix what the failed step names (the next retry reads the source again), or restart with `[backup] restore = "fresh"` to abandon the backup (for `document undecodable`, with a new or moved-aside backup repository: *Backups across releases*, steps 1-6). Marker committed and refused (the warning says "was refused at key"): the cold-start advice below does not apply; see `backup-restore-rejected`. Marker committed (the warning says "A restore of commit <sha> is in progress", "is pinned"): the restore resumes once what the failed step names is readable again at the source; if it cannot be repaired there, stop ALL nodes and cold-start with `restore = "fresh"` (discards the partly restored state). A restart of some of the nodes while others keep running, with `fresh`, does not abandon a marked restore |
+| `backup-restore-blocked` (cluster event, CRITICAL) | A cold start cannot read the backup, or the backup holds a value it may not install; cluster-state writes stay refused until that is resolved (#1533). The warning names the failed step | No marker committed (the warning says "No restore marker is committed"): fix what the failed step names (the next retry reads the source again), or restart with `[backup] restore = "fresh"` to abandon the backup (for `document undecodable`, with a new or moved-aside backup repository: *Backups across releases*, steps 1-6). Marker committed and refused (the warning says "was refused at key"): the cold-start advice below does not apply; see `backup-restore-rejected`. Marker committed (the warning says "A restore of commit <sha> is in progress", "is pinned"): the restore resumes once what the failed step names is readable again at the source; if it cannot be repaired there, stop ALL nodes and cold-start with `restore = "fresh"` (discards the partly restored state). For `value inadmissible` the pinned commit does not change, so the cold start is the exit. A restart of some of the nodes while others keep running, with `fresh`, does not abandon a marked restore |
 | `backup-restore-rejected` (cluster event, WARNING) | A restore of the backup was stopped: the applier refuses one backed-up entry the same way on every attempt, so this build's restore cannot get past it (#3303). The warning names the refusal kind and the key. The restore is not retried and cluster-state writes stay refused. The restore marker records the refused key; if the warning says it "does not record" the key, no record was written by that pass and the next leader's pass records it. A `backup-restore-blocked` raised earlier on the node is closed by `backup-restore-unblocked` first. Raised once per stopped pass, so once per leader tenure; it has no recovery event | Run a build that fixes the refusal: the restore resumes from the marker. It is not closed by an event; the next leader raises it again while the refusal stands. Today, the stopped restore ends on a build that fixes the cause. An explicit skip-restore exit, and the refusal of `restore = "fresh"` over a rejection record, are planned under #3305 and are not available in this release. Do not use `restore = "fresh"` for this case: it discards the backup the rejection record protects |
 | `backup-restore-unblocked` (INFO) | The block ended: the backup was read and the restore decided, or the blocked node stopped leading or is stopping (a restart is a stop first), or the restore was read and stopped on a refusal (`backup-restore-rejected` follows) | None. A crash of the blocked node cannot raise it (see `backup-config-restored`); a leader that still cannot read the backup raises `backup-restore-blocked` again |
 | `backup-config-missing` (cluster event, `OPERATOR_WARNING`) | This leader has no `[backup]` while the committed state says the backup is in use; nothing is backed up while it leads (#1968) | Restart it with the cluster's `[backup]` (or `AETHER_BACKUP_*`), or move leadership |
@@ -328,8 +395,9 @@ offered for this case. One control run restored a backup written by rc5 into the
 | `BACKUP_REMOTE_UNREADABLE` | The head cannot be decoded; nothing is flushed and `declare-genesis` is refused (`HeadUnreadable`) | Repair the head, or move it aside / point `[backup]` at a new repository (*Backups across releases*, step 2) |
 | `BACKUP_PUSH_FAILING` | Commits have not reached the remote for 60 s | Check remote, credentials, network |
 | `BACKUP_COMMIT_FAILED` | The local repository cannot take a commit | Check disk, permissions, git |
-| `BACKUP_RESTORE_BLOCKED` | A cold start cannot read the backup; cluster-state writes are refused. The warning names the failed step | No marker: fix what the step names, or restart with `restore = "fresh"` (for `document undecodable`, with a new or moved-aside backup repository: *Backups across releases*). Marker committed: the restore resumes once what the failed step names is readable again at the remote; if it cannot be repaired there, the whole-cluster cold start is the exit (see above) |
+| `BACKUP_RESTORE_BLOCKED` | A cold start cannot read the backup, or the backup holds a value it may not install; cluster-state writes are refused. The warning names the failed step | No marker: fix what the step names, or restart with `restore = "fresh"` (for `document undecodable`, with a new or moved-aside backup repository: *Backups across releases*). Marker committed: the restore resumes once what the failed step names is readable again at the remote; if it cannot be repaired there, the whole-cluster cold start is the exit (see above). For `value inadmissible` under a marker the pinned commit does not change, so the cold start is the exit |
 | `BACKUP_RESTORE_SOURCE_LOCAL` | No remote: the restore reads one node's local repository | Configure `remote` |
+| `BACKUP_REMOTE_SETTING_DIFFERS` | `[backup]` of this node and the setting committed for the cluster (`REMOTE` or `NO_REMOTE`) disagree on whether there is a remote. A leader with a remote turns `NO_REMOTE` into `REMOTE`; no leader turns `REMOTE` back (#2981) | Give every node the same `[backup] remote` and restart the node the warning came from |
 | `BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED` | A restore withheld entity checkpoints; entity state restarts empty | None — this is the documented limit |
 | `BACKUP_RECOVERED` | A failing backup is current again | — |
 

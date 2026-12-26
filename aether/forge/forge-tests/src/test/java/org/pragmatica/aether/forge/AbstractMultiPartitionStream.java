@@ -5,11 +5,17 @@
 package org.pragmatica.aether.forge;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.LongPredicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,7 +30,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 
 import static org.pragmatica.aether.ember.EmberCluster.emberCluster;
-import static org.pragmatica.http.JdkHttpOperations.jdkHttpOperations;
+import static org.pragmatica.aether.forge.BoundedHttpOperations.boundedHttpOperations;
+import static org.pragmatica.aether.forge.DeadlineHttpOperations.deadlineHttpOperations;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -39,9 +46,8 @@ import static org.awaitility.Awaitility.await;
 /// write is durable on >=2 nodes.
 ///
 /// Concrete variants ([MultiPartitionStreamTest] #429, [StreamPublishReshuffleTest] #430) carry the
-/// `@Tag("Heavy")` / `@Execution(SAME_THREAD)` / `@TestInstance(PER_CLASS)` annotations and their own
-/// disjoint base-port ranges so the suite can run both in one JVM without TCP contention; the
-/// `@BeforeAll`/`@AfterAll` cluster lifecycle lives here.
+/// `@Tag("Heavy")` / `@Execution(SAME_THREAD)` / `@TestInstance(PER_CLASS)` annotations; the
+/// `@BeforeAll`/`@AfterAll` cluster lifecycle lives here, and each cluster takes its own [ForgePorts] block.
 ///
 /// The replica-set view is read IN-JVM off the owner node's `StreamReadRouter.replicaSnapshot` (the
 /// same sensor the `/api/v1/streams/replicas` management route serves), scanning every live node and
@@ -62,22 +68,27 @@ abstract class AbstractMultiPartitionStream {
     static final Duration DRAIN_TIMEOUT = Duration.ofSeconds(90);
     static final Duration FAILOVER_TIMEOUT = Duration.ofSeconds(180);
     static final long POLL_GAP_NANOS = Duration.ofMillis(20).toNanos();
+    private static final long PUBLISH_PACE_NANOS = Duration.ofMillis(1).toNanos();
     private static final Pattern EVENT_OBJECT = Pattern.compile("\\{[^{}]*\"offset\"[^{}]*}");
     private static final Pattern OFFSET_FIELD = Pattern.compile("\"offset\"\\s*:\\s*(\\d+)");
     private static final Pattern PAYLOAD_FIELD = Pattern.compile("\"payload\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern NODE_COUNT_FIELD = Pattern.compile("\"nodeCount\"\\s*:\\s*(\\d+)");
 
     EmberCluster cluster;
-    private final HttpOperations http = jdkHttpOperations();
+    private ForgePorts portBlock;
+
+    private static final int MAX_IN_FLIGHT = 16;
+
+    private final HttpClient client = HttpClient.newHttpClient();
+    /// #1553: every request of this harness goes through this one path, so unanswered requests cannot
+    /// accumulate however long ownership stays unsettled, and each ends at its deadline.
+    private final HttpOperations http = boundedHttpOperations(deadlineHttpOperations(client), MAX_IN_FLIGHT);
 
     /// One stream event as observed by a consumer over HTTP: physical `offset` within its partition
     /// plus the monotonic `seq` the test embedded in the payload at publish time.
     record Event(long offset, long seq) {}
 
     // --- variant hooks ------------------------------------------------------
-    abstract int basePort();
-    abstract int baseMgmtPort();
-    abstract int baseAppHttpPort();
     abstract String nodePrefix();
     abstract String blueprintId();
 
@@ -95,10 +106,11 @@ abstract class AbstractMultiPartitionStream {
                                                   .withEnvironment("AETHER_")
                                                   .build();
 
+        portBlock = ForgePorts.forgePorts();
         cluster = emberCluster(NODES,
-                               basePort(),
-                               baseMgmtPort(),
-                               baseAppHttpPort(),
+                               portBlock.cluster(),
+                               portBlock.mgmt(),
+                               portBlock.appHttp(),
                                nodePrefix(),
                                Option.some(configProvider));
         startAndAwaitReady();
@@ -112,6 +124,8 @@ abstract class AbstractMultiPartitionStream {
             httpDelete(leaderPort, "/api/v1/blueprints/" + blueprintId());
             LifecycleAwait.bestEffort("cluster stop in tearDown()", cluster, cluster.stop());
         }
+        // Aborts whatever an interrupted caller abandoned, so no request outlives the test.
+        client.shutdownNow();
     }
 
     private void startAndAwaitReady() {
@@ -245,6 +259,42 @@ abstract class AbstractMultiPartitionStream {
         return ! response.contains("\"error\"") && response.contains("published");
     }
 
+    // --- sustained publisher ------------------------------------------------
+    /// Run `body` while a background [#publishSustained] publisher drives `publish`. The publisher is
+    /// stopped however `body` ends, so a failed wait inside it fails the test instead of hanging the close.
+    static void whilePublishing(LongPredicate publish, Set<Long> acked, Runnable body) {
+        var stop = new AtomicBoolean(false);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var publisher = CompletableFuture.runAsync(() -> publishSustained(publish, acked, stop), executor);
+
+            try {
+                body.run();
+            } finally {
+                stop.set(true);
+            }
+
+            publisher.join();
+        }
+    }
+
+    /// Serial sustained publisher: publish monotonically increasing seqs, recording every ACKED seq,
+    /// until `stop` is set or the thread is interrupted (an interrupted `await()` returns at once, so
+    /// carrying on would issue publishes without pacing or waiting, #1553). One in-flight publish at a
+    /// time keeps each partition's acked suffix in publish order.
+    static void publishSustained(LongPredicate publish, Set<Long> acked, AtomicBoolean stop) {
+        var seq = 0L;
+
+        while (!stop.get() && !Thread.currentThread().isInterrupted()) {
+            if (publish.test(seq)) {
+                acked.add(seq);
+            }
+
+            seq++;
+            LockSupport.parkNanos(PUBLISH_PACE_NANOS);
+        }
+    }
+
     List<Event> readPartition(int port, int partition, long fromOffset, int maxEvents) {
         var body = "{\"partition\":" + partition + ",\"fromOffset\":" + fromOffset + ",\"maxEvents\":" + maxEvents + "}";
 
@@ -330,8 +380,8 @@ abstract class AbstractMultiPartitionStream {
                       .orElseThrow(() -> new AssertionError("No app-http route is ready"));
     }
 
-    /// The app-http port of a specific node: `baseAppHttpPort + slot`, where the slot is recovered from
-    /// the node's cluster port (`clusterPort - basePort`). Lets #430 publish through a node that is NOT
+    /// The app-http port of a specific node: the block's app-http base plus the slot, where the slot is recovered
+    /// from the node's cluster port. Lets #430 publish through a node that is NOT
     /// the kill target.
     int appPortFor(String nodeId) {
         return cluster.status()
@@ -339,7 +389,7 @@ abstract class AbstractMultiPartitionStream {
                       .stream()
                       .filter(node -> node.id()
                                           .equals(nodeId))
-                      .map(node -> baseAppHttpPort() + (node.port() - basePort()))
+                      .map(node -> portBlock.appHttp() + (node.port() - portBlock.cluster()))
                       .findFirst()
                       .orElseThrow(() -> new AssertionError("No app-http port for node " + nodeId));
     }

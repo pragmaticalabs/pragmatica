@@ -45,6 +45,7 @@ import org.pragmatica.aether.node.AetherNode.StreamOwnershipViews;
 import org.pragmatica.aether.node.AetherNodeConfig;
 import org.pragmatica.aether.node.ClusterEventsLimits;
 import org.pragmatica.aether.node.EntityOwnershipReconciler;
+import org.pragmatica.aether.node.OpenedStorage;
 import org.pragmatica.aether.node.RouteCollisionAnnouncer;
 import org.pragmatica.aether.node.ScheduledTaskOutcomeAnnouncer;
 import org.pragmatica.aether.node.StorageFactory;
@@ -61,6 +62,7 @@ import org.pragmatica.aether.node.stream.ClusterCursorStore;
 import org.pragmatica.aether.node.stream.CommittedCursorRead;
 import org.pragmatica.aether.node.stream.ConsensusBatchCounters;
 import org.pragmatica.aether.node.stream.ConsumerAssignmentWriter;
+import org.pragmatica.aether.node.stream.StreamCatalogWriter;
 import org.pragmatica.aether.node.stream.StreamConsumerManager;
 import org.pragmatica.aether.node.stream.StreamConsumerRegistry;
 import org.pragmatica.aether.node.stream.TopicGroupDeclarationSource;
@@ -80,6 +82,7 @@ import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ConsumerAssignmentValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityFoldCheckpointValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamPartitionOwnershipValue;
+import org.pragmatica.aether.slice.kvstore.CoalescedRounds;
 import org.pragmatica.aether.slice.stream.StreamNamespacesService;
 import org.pragmatica.aether.storage.DelegatedStorageAdapter;
 import org.pragmatica.aether.stream.CommittedEpochStarts;
@@ -219,7 +222,8 @@ public sealed interface StreamAssembly {
                                    String clusterEventsStreamName,
                                    ClusterEventAggregator eventAggregator,
                                    OperatorWarningSink operatorWarningSink,
-                                   ArrayList<MessageRouter.Entry<?>> allEntries) {}
+                                   ArrayList<MessageRouter.Entry<?>> allEntries,
+                                   OpenedStorage opened) {}
 
     /// What `streamReplication` hands back for the rest of the assembly.
     record StreamReplicationOutputs(ReplicaRegistry streamReplicaRegistry,
@@ -504,6 +508,8 @@ public sealed interface StreamAssembly {
                                                                                                     RefDurability.snapshotted(streamStorageSetup.snapshotManager())),
                                                               in.streamMemoryBudget().sealPendingCapBytes(),
                                                               sealerThresholds(config.streaming()));
+
+        in.opened().streamWriter(streamSegmentSealer::close);
         var streamPartitionManager = StreamPartitionManager.streamPartitionManager(streamMaxMemoryBytes,
                                                                                    streamSegmentSealer,
                                                                                    streamReplicationManager,
@@ -516,6 +522,7 @@ public sealed interface StreamAssembly {
                                                                                    DurableSealedOffsetSource.fromLatestSnapshot(streamStorageSetup.snapshotManager(),
                                                                                                                                 streamSegmentIndex::adoptions));
 
+        in.opened().streamWriter(streamPartitionManager::close);
         streamPartitionManagerRef.set(streamPartitionManager);
         // #1278 review: each stream's durable refs (sealed segments, reclaimed-through floors) and WAL are keyed by its
         // incarnation; the manager adopts the committed life before a stream materializes, so another life of the
@@ -554,7 +561,7 @@ public sealed interface StreamAssembly {
         // (next) then installs.
         var streamIsrAnnouncer = StreamIsrAnnouncer.streamIsrAnnouncer(streamPartitionManager::confirmationFactorFor,
                                                                        streamPartitionManager::confirmationFactorAfter,
-                                                                       streamPartitionManager::enforcedConfig,
+                                                                       streamPartitionManager::enforcedCommittedConfig,
                                                                        (stream, partition) -> kvStore.getTyped(StreamPartitionOwnershipKey.streamPartitionOwnershipKey(stream,
                                                                                                                                                                        partition),
                                                                                                                StreamPartitionOwnershipValue.class),
@@ -723,6 +730,7 @@ public sealed interface StreamAssembly {
                                  HlcClock hlcClock,
                                  BooleanSupplier isLeaderSupplier,
                                  Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
+                                 CoalescedRounds linearizableRounds,
                                  ClusterTopologyManager clusterTopologyManager,
                                  AtomicReference<ReplicaSetController> clusterEventsControllerRef,
                                  OperatorWarningSink operatorWarningSink,
@@ -757,6 +765,7 @@ public sealed interface StreamAssembly {
         var hlcClock = in.hlcClock();
         var isLeaderSupplier = in.isLeaderSupplier();
         var clusterCommandApplier = in.clusterCommandApplier();
+        var linearizableRounds = in.linearizableRounds();
         var clusterTopologyManager = in.clusterTopologyManager();
         var clusterEventsControllerRef = in.clusterEventsControllerRef();
         var operatorWarningSink = in.operatorWarningSink();
@@ -1013,8 +1022,7 @@ public sealed interface StreamAssembly {
                                                                                                       StreamPartitionOwnershipValue.class),
                                                               (stream, partition) -> streamReplicaSetController.roleFor(stream,
                                                                                                                         partition) == ReplicaSetController.Role.OWNER,
-                                                              Option.some(LinearizableBarrier.noOpRound(clusterCommandApplier,
-                                                                                                        streamingConfig.readForwardTimeout())),
+                                                              Option.some(LinearizableBarrier.noOpRound(linearizableRounds)),
                                                               placementMembers,
                                                               (target, stream, partition) -> probePeerAppendedWatermark(streamForwardClient,
                                                                                                                         target,
@@ -1124,6 +1132,13 @@ public sealed interface StreamAssembly {
         // #1339/#1732: the placement inputs the two triggers above do not announce — voter install, leadership,
         // committed ownership records. See wireReplicaSetInputTriggers.
         wireReplicaSetInputTriggers(allEntries, streamReplicaSetController::reconcile, clusterNode::onVoterConfiguration);
+        // #4470: the leader keeps the definition and name rows of every stream equal to the committed stream configurations.
+        var streamCatalogWriter = StreamCatalogWriter.streamCatalogWriter(config.self(),
+                                                                          kvStore,
+                                                                          clusterCommandApplier,
+                                                                          operatorWarningSink);
+
+        wireStreamCatalogWriter(allEntries, streamCatalogWriter);
         // Initial reconcile once membership is available; serialized on the controller executor, so
         // this is a safe no-op until the topology observer reports core members.
         streamReplicaSetController.reconcile();
@@ -1135,7 +1150,8 @@ public sealed interface StreamAssembly {
         // #932: one thread each per node, both daemon and neither closed on stop — nine of each survived a
         // nine-node stop. The controller's close() is shutdownNow on the executor it owns; the backfill
         // executor is this method's own. Controller first: its reconcile is what submits to the backfill.
-        Runnable streamReplicationShutdown = () -> stopStreamReplication(streamReplicaSetController,
+        Runnable streamReplicationShutdown = () -> stopStreamReplication(streamCatalogWriter,
+                                                                         streamReplicaSetController,
                                                                          streamPartitionBackfill,
                                                                          streamBackfillExecutor);
 
@@ -1146,12 +1162,15 @@ public sealed interface StreamAssembly {
                                           streamReplicationShutdown);
     }
 
-    /// The node stop's end of the stream replication: the controller (its reconcile is what submits to the backfill), then the
+    /// The node stop's end of the stream replication: the catalog writer (its retry timer re-arms
+    /// itself on the process-wide scheduler), the controller (its reconcile is what submits to the backfill), then the
     /// backfill's own timers (#3754: the refusal hold and the idle watch must not start a re-run after the stop), then the
     /// backfill executor.
-    static Unit stopStreamReplication(ReplicaSetController streamReplicaSetController,
+    static Unit stopStreamReplication(StreamCatalogWriter streamCatalogWriter,
+                                      ReplicaSetController streamReplicaSetController,
                                       PartitionBackfill streamPartitionBackfill,
                                       ExecutorService streamBackfillExecutor) {
+        streamCatalogWriter.stop();
         streamReplicaSetController.close();
         streamPartitionBackfill.close();
         streamBackfillExecutor.shutdownNow();
@@ -1229,7 +1248,7 @@ public sealed interface StreamAssembly {
                                TopicSubscriptionRegistry topicSubscriptionRegistry,
                                StreamConsumerRegistry streamConsumerRegistry,
                                BooleanSupplier isLeaderSupplier,
-                               Function<List<KVCommand<AetherKey>>, Promise<List<Object>>> clusterCommandApplier,
+                               CoalescedRounds linearizableRounds,
                                OperatorWarningSink operatorWarningSink,
                                SliceInvoker sliceInvoker,
                                Supplier<Set<NodeId>> liveWorkers,
@@ -1305,7 +1324,7 @@ public sealed interface StreamAssembly {
         var topicSubscriptionRegistry = in.topicSubscriptionRegistry();
         var streamConsumerRegistry = in.streamConsumerRegistry();
         var isLeaderSupplier = in.isLeaderSupplier();
-        var clusterCommandApplier = in.clusterCommandApplier();
+        var linearizableRounds = in.linearizableRounds();
         var operatorWarningSink = in.operatorWarningSink();
         var sliceInvoker = in.sliceInvoker();
         var taskGroupOwnerResolver = in.taskGroupOwnerResolver();
@@ -1339,13 +1358,12 @@ public sealed interface StreamAssembly {
         // #535 HOISTED: this block used to sit BELOW the declarative-consumer wiring. It moved up as a
         // UNIT because the consumer runtime now reads through `streamReadRouter`. Only
         // `committedStreamOwnerSource` and `linearizableBarrier` were created after that point, and both
-        // depend solely on state built far earlier (kvStore, clusterCommandApplier, streamingConfig), so
+        // depend solely on state built far earlier (kvStore, linearizableRounds, streamingConfig), so
         // the move needs no late-binding seam. Keep the block together if it ever moves again —
         // linearizableOwnerServe and streamForwardHandler consume both of those locals.
         var committedStreamOwnerSource = KvCommittedStreamOwnerSource.kvCommittedStreamOwnerSource(kvStore);
         Option<LinearizableBarrier> linearizableBarrier = streamingConfig.readLinearization() == ReadLinearizationMode.NO_OP_ROUND
-                                                          ? Option.some(LinearizableBarrier.noOpRound(clusterCommandApplier,
-                                                                                                      streamingConfig.readForwardTimeout()))
+                                                          ? Option.some(LinearizableBarrier.noOpRound(linearizableRounds))
                                                           : Option.none();
         var linearizableOwnerServe = LinearizableOwnerServe.<OffHeapRingBuffer.RawEvent> linearizableOwnerServe(config.self(),
                                                                                                                 Option.some(streamReplicaRegistry),
@@ -1712,28 +1730,24 @@ public sealed interface StreamAssembly {
                                 StreamPartitionManager streamPartitionManager,
                                 Consumer<Supplier<ScheduledFuture<?>>> defer) {}
 
-    /// The stream retention invariant watch and its deferred tick.
-    static Unit retentionWatch(RetentionWatchInputs in) {
-        var kvStore = in.kvStore();
-        var alertManager = in.alertManager();
-        var streamSegmentIndex = in.streamSegmentIndex();
-        var streamPartitionManager = in.streamPartitionManager();
-        var defer = in.defer();
+    /// The node's own retention invariant watch, bound to its alert sink; unscheduled, so a test can
+    /// drive `tick()`.
+    static RetentionRoutes.RetentionInvariantWatch nodeRetentionWatch(RetentionWatchInputs in) {
         // #634-4, the periodic half (owner-ruled: on-read + periodic alert). The watch binds the three
         // SHARED components directly — never a node record instance, of which two are constructed on
         // the management-enabled path — WARN-logs and raises one operator alert per partition violated
         // on two consecutive ticks, through the injection path: a per-partition violation is not a
         // metric, so the metrics-threshold path (AlertThresholdEvaluator) has nothing to evaluate.
-        var retentionInvariantWatch = RetentionRoutes.RetentionInvariantWatch.retentionInvariantWatch(streamPartitionManager,
-                                                                                                      streamSegmentIndex,
-                                                                                                      kvStore,
-                                                                                                      (name, message) -> alertManager.inject(name,
-                                                                                                                                             RetentionRoutes.ALERT_SEVERITY,
-                                                                                                                                             message,
-                                                                                                                                             Option.none(),
-                                                                                                                                             Option.none())
-                                                                                                                                     .onFailure(cause -> LOG.warn("Retention alert injection failed: {}",
-                                                                                                                                                                  cause.message())));
+        return RetentionRoutes.RetentionInvariantWatch.retentionInvariantWatch(in.streamPartitionManager(),
+                                                                               in.streamSegmentIndex(),
+                                                                               in.kvStore(),
+                                                                               RetentionRoutes.RetentionInvariantWatch.injectingSink(in.alertManager()));
+    }
+
+    /// The stream retention invariant watch and its deferred tick.
+    static Unit retentionWatch(RetentionWatchInputs in) {
+        var defer = in.defer();
+        var retentionInvariantWatch = nodeRetentionWatch(in);
 
         defer.accept(() -> SharedScheduler.scheduleAtFixedRate(retentionInvariantWatch::tick,
                                                                RETENTION_INVARIANT_CHECK_INTERVAL));
@@ -2109,6 +2123,20 @@ public sealed interface StreamAssembly {
                                               .asRouteEntries());
     }
 
+    /// The three inputs of the stream catalog (#4470): leadership, and a committed configuration row that appears or goes. The first covers every
+    /// row that was there before.
+    @Contract
+    static void wireStreamCatalogWriter(List<MessageRouter.Entry<?>> allEntries, StreamCatalogWriter writer) {
+        allEntries.add(MessageRouter.Entry.route(LeaderNotification.LeaderChange.class, writer::onLeaderChange));
+        allEntries.addAll(KVNotificationRouter.<AetherKey, AetherValue> builder(AetherKey.class)
+                                              .onPut(AetherKey.StreamConfigKey.class,
+                                                     _ -> writer.onStreamConfigChange())
+                                              .onRemove(AetherKey.StreamConfigKey.class,
+                                                        _ -> writer.onStreamConfigChange())
+                                              .build()
+                                              .asRouteEntries());
+    }
+
     /// A peer's watermark (its highest held offset; `-1` for empty) over the catch-up read class, or FAIL when
     /// the peer is unreachable. The success/failure split is the data-safety signal the backfill deadlock-break
     /// needs: a reachable peer's watermark is comparable; an unreachable peer's is unknown (and might be
@@ -2222,25 +2250,25 @@ public sealed interface StreamAssembly {
                                                                                                              OperatorWarningCode.STREAM_EVENT_EXCEEDS_READ_CAP,
                                                                                                              partitionSubject(oversized),
                                                                                                              "{}",
-                                                                                                             oversized.message());
+                                                                                                             oversized);
             case OwnerActivation.ActivationBlock.HoldersUnreachable unreachable -> OperatorWarnings.raise(LOG,
                                                                                                           sink,
                                                                                                           OperatorWarningCode.STREAM_OWNER_PROMOTION_HOLDERS_UNREACHABLE,
                                                                                                           partitionSubject(unreachable),
                                                                                                           "{}",
-                                                                                                          unreachable.message());
+                                                                                                          unreachable);
             case OwnerActivation.ActivationBlock.LineageRefused refused -> OperatorWarnings.raise(LOG,
                                                                                                   sink,
                                                                                                   OperatorWarningCode.STREAM_OWNER_LINEAGE_REFUSED,
                                                                                                   partitionSubject(refused),
                                                                                                   "{}",
-                                                                                                  refused.message());
+                                                                                                  refused);
             case OwnerActivation.ActivationBlock.CatchupStalled stalled -> OperatorWarnings.raise(LOG,
                                                                                                   sink,
                                                                                                   OperatorWarningCode.STREAM_OWNER_CATCHUP_STALLED,
                                                                                                   partitionSubject(stalled),
                                                                                                   "{}",
-                                                                                                  stalled.message());
+                                                                                                  stalled);
             default -> raiseOwnerPromotionBlock(block);
         };
     }

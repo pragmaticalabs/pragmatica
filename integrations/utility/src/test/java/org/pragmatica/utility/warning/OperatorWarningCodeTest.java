@@ -521,6 +521,9 @@ class OperatorWarningCodeTest {
         OperatorWarningCode.BACKUP_RESTORE_ENTITY_CHECKPOINTS_DROPPED,
         OperatorWarningCode.BACKUP_FORKED,
         OperatorWarningCode.NODE_NEVER_JOINED,
+        // Added on purpose: a node that applied its own departed record halts (EXIT_IDENTITY_REFUSED) and its NodeId cannot serve again; the
+        // halt ends the process, so nothing is left to publish a recovery, and the only end is a start under a fresh NodeId.
+        OperatorWarningCode.NODE_REMOVED_BY_MAJORITY,
         OperatorWarningCode.SLICE_FLOOR_BREACHED_BY_FORCE,
         OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED,
         // #4284 (C-4305-P1B Q1), added on purpose: a past event about one terminate, with no runtime step that could publish a recovery. With
@@ -749,5 +752,35 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.level()).isEqualTo(WarningLevel.INFO);
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.subsystem()).isEqualTo("deployment");
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_EXPIRED);
+    }
+
+    /// #4470: the literals are alert keys. The two refusals are WARNING, each closed by an INFO recovery; the retirement is a record and closes nothing.
+    @Test
+    void streamCatalog_refusalsAreWarningsWithARecovery_andARetirementIsAnInfoRecord() {
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.code()).isEqualTo("stream-catalog-entry-accepted");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.recoveryOf()).isEqualTo(Option.some(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED));
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.code()).isEqualTo("stream-settings-change-settled");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.recoveryOf()).isEqualTo(Option.some(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED));
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.code()).isEqualTo("stream-catalog-entry-refused");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.code()).isEqualTo("stream-settings-change-refused");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.code()).isEqualTo("stream-definition-retired");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.recoveryOf().isEmpty()).isTrue();
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.code()).isEqualTo("stream-catalog-write-stalled");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.code()).isEqualTo("stream-catalog-write-resumed");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.recoveryOf()).isEqualTo(Option.some(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED));
     }
 }

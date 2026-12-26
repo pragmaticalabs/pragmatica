@@ -39,7 +39,7 @@ class StopBudgetTest {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
         var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
-                    + AetherNode.SEALER_STOP_FLUSH_BOUND.millis();
+                    + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
         var beside = Math.max(backup, leave);
         var sequential = AetherNode.CONFIG_FEED_RELEASE_BOUND.millis()
                          + AetherNode.HTTP_LISTENER_STOP_BOUND.millis()
@@ -64,7 +64,7 @@ class StopBudgetTest {
         var backup = AetherNode.BACKUP_STOP_FLUSH_BOUND.millis() + AetherNode.BACKUP_STOP_REAP_BOUND.millis();
         var leave = AetherNode.LEADER_DEACTIVATION_BOUND.millis()
                     + AetherNode.DEPLOYMENT_WIRING_STOP_BOUND.millis()
-                    + AetherNode.SEALER_STOP_FLUSH_BOUND.millis();
+                    + Math.max(AetherNode.SEALER_STOP_FLUSH_BOUND.millis(), AetherNode.COMPONENT_TEARDOWN_STOP_BOUND.millis());
 
         assertThat(leave).as("the leave branch fits inside the backup branch").isLessThanOrEqualTo(backup);
     }
@@ -91,6 +91,7 @@ class StopBudgetTest {
                             "BACKUP_STOP_REAP_BOUND",
                             "DEPLOYMENT_WIRING_STOP_BOUND",
                             "SEALER_STOP_FLUSH_BOUND",
+                            "COMPONENT_TEARDOWN_STOP_BOUND",
                             "LEADER_DEACTIVATION_BOUND",
                             "CONFIG_FEED_RELEASE_BOUND",
                             "HTTP_LISTENER_STOP_BOUND",

@@ -7,8 +7,6 @@ package org.pragmatica.aether.management.route;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.pragmatica.aether.management.route.ManagementRoute.AB_TEST_CONCLUDE;
-import static org.pragmatica.aether.management.route.ManagementRoute.AB_TEST_METRICS;
 import static org.pragmatica.aether.management.route.ManagementRoute.BLUEPRINT_STATUS;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_COMPLETE;
 import static org.pragmatica.aether.management.route.ManagementRoute.DEPLOY_PROMOTE;
@@ -47,18 +45,6 @@ class PathRearrangementTest {
     void deployComplete_paramAtTail() {
         assertThat(DEPLOY_COMPLETE.prefix()).isEqualTo("/api/v1/deploy/complete");
         assertThat(DEPLOY_COMPLETE.paramNames()).containsExactly("id");
-    }
-
-    @Test
-    void abTestMetrics_paramAtTail() {
-        assertThat(AB_TEST_METRICS.prefix()).isEqualTo("/api/v1/ab-tests/metrics");
-        assertThat(AB_TEST_METRICS.paramNames()).containsExactly("id");
-    }
-
-    @Test
-    void abTestConclude_paramAtTail() {
-        assertThat(AB_TEST_CONCLUDE.prefix()).isEqualTo("/api/v1/ab-tests/conclude");
-        assertThat(AB_TEST_CONCLUDE.paramNames()).containsExactly("id");
     }
 
     @Test

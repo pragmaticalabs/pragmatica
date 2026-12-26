@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 
 import org.pragmatica.aether.api.ManagementServerError;
 import org.pragmatica.aether.api.OperationalEvent;
+import org.pragmatica.aether.api.RequestOrigin;
 import org.pragmatica.aether.artifact.Artifact;
 import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.deployment.DeploymentMap;
@@ -55,6 +56,7 @@ import org.pragmatica.http.HttpError;
 import org.pragmatica.http.routing.QueryParameter;
 import org.pragmatica.http.routing.Route;
 import org.pragmatica.http.routing.RouteSource;
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
@@ -164,12 +166,25 @@ public final class SliceRoutes implements RouteSource {
     private record ValidatedScale(ScaleParams params, Artifact artifact) {}
 
     private Promise<ScaleResponse> handleScale(ScaleRequest request) {
+        var origin = RequestOrigin.current();
+
         return validateScaleRequest(request).async()
                                    .flatMap(this::resolveScaleArtifact)
                                    .flatMap(this::guardScaleConstraints)
                                    .flatMap(this::executeScale)
+                                   .onSuccess(response -> emitSliceScaled(response, origin))
                                    .onFailure(cause -> log.warn("Scale operation failed: {}",
                                                                 cause.message()));
+    }
+
+    /// The committed write is the slice's target: instance count and placement.
+    @Contract
+    private void emitSliceScaled(ScaleResponse response, RequestOrigin origin) {
+        nodeSupplier.get()
+                    .route(OperationalEvent.ConfigChanged.configChanged(response.artifact(),
+                                                                        "slice-target",
+                                                                        "scale to " + response.instances(),
+                                                                        origin));
     }
 
     private Promise<ValidatedScale> resolveScaleArtifact(ScaleParams params) {
@@ -184,8 +199,6 @@ public final class SliceRoutes implements RouteSource {
     private Promise<ValidatedScale> guardScaleConstraints(ValidatedScale vs) {
         return guardInstanceFloor(vs.params().instances()).async()
                                  .flatMap(_ -> guardBlueprintMembership(vs.artifact()))
-                                 .flatMap(_ -> guardMinInstances(vs.artifact(),
-                                                                 vs.params().instances()))
                                  .map(_ -> vs);
     }
 
@@ -202,20 +215,6 @@ public final class SliceRoutes implements RouteSource {
                                   vs.params().placement()).map(_ -> new ScaleResponse("scaled",
                                                                                       vs.artifact().asString(),
                                                                                       vs.params().instances()));
-    }
-
-    private Promise<Unit> guardMinInstances(Artifact artifact, int requestedInstances) {
-        var node = nodeSupplier.get();
-        var key = SliceTargetKey.sliceTargetKey(artifact.base());
-
-        return node.kvStore()
-                   .get(key)
-                   .filter(v -> v instanceof SliceTargetValue)
-                   .map(v -> ((SliceTargetValue) v).effectiveMinInstances())
-                   .map(min -> requestedInstances >= min
-                               ? Promise.unitPromise()
-                               : ScaleRouteError.InstancesBelowMinAvailable.FACTORY.apply(requestedInstances, min).<Unit> promise())
-                   .or(Promise.unitPromise());
     }
 
     private Promise<Unit> guardBlueprintMembership(Artifact artifact) {
@@ -237,10 +236,12 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private Promise<BlueprintResponse> handleBlueprint(String body) {
+        var origin = RequestOrigin.current();
+
         return nodeSupplier.get()
                            .blueprintService()
                            .publish(body)
-                           .withSuccess(this::onBlueprintActivated)
+                           .withSuccess(published -> onBlueprintActivated(published, origin))
                            .map(published -> blueprintResponse("applied", published))
                            .onFailure(cause -> log.warn("Blueprint publish failed: {}",
                                                         cause.message()));
@@ -257,6 +258,8 @@ public final class SliceRoutes implements RouteSource {
     /// `pending` for the common case where nothing has activated yet, and `deployed` only once every
     /// target instance is already observed ACTIVE.
     private Promise<BlueprintResponse> handleBlueprintDeploy(BlueprintDeployRequest request) {
+        var origin = RequestOrigin.current();
+
         return Option.option(request.artifact())
                      .toResult(MISSING_ARTIFACT_COORDS)
                      .async()
@@ -265,7 +268,7 @@ public final class SliceRoutes implements RouteSource {
                                                     .publishFromArtifact(coords,
                                                                          false,
                                                                          request.force().or(false)))
-                     .withSuccess(this::onBlueprintActivated)
+                     .withSuccess(published -> onBlueprintActivated(published, origin))
                      .map(this::deployBlueprintResponse)
                      .onFailure(cause -> log.warn("Blueprint artifact deploy failed: {}",
                                                   cause.message()));
@@ -300,9 +303,10 @@ public final class SliceRoutes implements RouteSource {
     /// that produced the divergence, and the serving node observing the same `AppBlueprintKey`
     /// notification as its peers is what makes enforcement node-independent rather than merely
     /// node-independent-elsewhere.
-    private void onBlueprintActivated(PublishedBlueprint published) {
+    private void onBlueprintActivated(PublishedBlueprint published, RequestOrigin origin) {
         auditAndEmitBlueprintDeployed(published.blueprint().id().asString(),
-                                      published.blueprint().loadOrder().size());
+                                      published.blueprint().loadOrder().size(),
+                                      origin);
     }
 
     private record InstanceCounts(int target, int active, int failed) {}
@@ -613,6 +617,8 @@ public final class SliceRoutes implements RouteSource {
     }
 
     private Promise<BlueprintDeleteResponse> handleDeleteBlueprint(String id) {
+        var origin = RequestOrigin.current();
+
         return RequestParse.asRequest(BlueprintId.blueprintId(id))
                            .async()
                            .flatMap(blueprintId -> nodeSupplier.get()
@@ -620,19 +626,20 @@ public final class SliceRoutes implements RouteSource {
                                                                .delete(blueprintId)
                                                                .map(_ -> new BlueprintDeleteResponse("deleted",
                                                                                                      blueprintId.asString())))
-                           .onSuccess(r -> auditAndEmitBlueprintDeleted(r.id()))
+                           .onSuccess(r -> auditAndEmitBlueprintDeleted(r.id(),
+                                                                        origin))
                            .onFailure(cause -> log.warn("Blueprint delete failed: {}",
                                                         cause.message()));
     }
 
-    private void auditAndEmitBlueprintDeployed(String blueprintId, int sliceCount) {
+    private void auditAndEmitBlueprintDeployed(String blueprintId, int sliceCount, RequestOrigin origin) {
         AuditLog.blueprintDeployed(blueprintId, sliceCount);
-        nodeSupplier.get().route(OperationalEvent.BlueprintDeployed.blueprintDeployed(blueprintId, "api"));
+        nodeSupplier.get().route(OperationalEvent.BlueprintDeployed.blueprintDeployed(blueprintId, origin));
     }
 
-    private void auditAndEmitBlueprintDeleted(String blueprintId) {
+    private void auditAndEmitBlueprintDeleted(String blueprintId, RequestOrigin origin) {
         AuditLog.blueprintDeleted(blueprintId);
-        nodeSupplier.get().route(OperationalEvent.BlueprintDeleted.blueprintDeleted(blueprintId, "api"));
+        nodeSupplier.get().route(OperationalEvent.BlueprintDeleted.blueprintDeleted(blueprintId, origin));
     }
 
     private Promise<BlueprintValidationResponse> handleValidateBlueprint(String body) {
@@ -691,15 +698,32 @@ public final class SliceRoutes implements RouteSource {
 
         return SliceTargetFence.committedTarget(store, key)
                                .fold(() -> createWrite(store, key, artifact, instances, placement),
-                                     read -> SliceTargetFence.targetWrite(store,
-                                                                          key,
-                                                                          Option.some(read),
-                                                                          applyScaleToExisting(read,
-                                                                                               instances,
-                                                                                               placement)))
+                                     read -> scaleWrite(store, key, read, instances, placement))
                                .flatMap(write -> SliceTargetFence.transaction(store,
                                                                               List.of(write),
                                                                               List.of()));
+    }
+
+    /// The minimum is checked on the target this write expects, so a rebuild over a republished target is held to the republished minimum.
+    private static Result<TargetWrite> scaleWrite(KVStore<AetherKey, AetherValue> store,
+                                                  SliceTargetKey key,
+                                                  SliceTargetValue read,
+                                                  int instances,
+                                                  Option<String> placement) {
+        return guardMinInstances(read, instances).flatMap(_ -> SliceTargetFence.targetWrite(store,
+                                                                                            key,
+                                                                                            Option.some(read),
+                                                                                            applyScaleToExisting(read,
+                                                                                                                 instances,
+                                                                                                                 placement)));
+    }
+
+    private static Result<Unit> guardMinInstances(SliceTargetValue target, int requestedInstances) {
+        return requestedInstances < target.effectiveMinInstances()
+               ? ScaleRouteError.InstancesBelowMinAvailable.FACTORY.apply(requestedInstances,
+                                                                          target.effectiveMinInstances())
+                                                                   .result()
+               : Result.unitResult();
     }
 
     /// The first write of a slice's target: expects it absent, witnessed by every committed blueprint declaring the slice.
