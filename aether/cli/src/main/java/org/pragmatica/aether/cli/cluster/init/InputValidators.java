@@ -58,7 +58,15 @@ public sealed interface InputValidators {
             return Result.success(value);
         }
 
-        return new ClusterInitError.InvalidValue("host", value, "expected hostname or IPv4 address").result();
+        return hostRefusal(value).result();
+    }
+
+    private static ClusterInitError hostRefusal(String value) {
+        var expected = "expected hostname or IPv4 address";
+
+        return value.contains("@")
+               ? new ClusterInitError.InvalidSecretField("host", expected)
+               : new ClusterInitError.InvalidValue("host", value, expected);
     }
 
     static Result<Integer> validatePort(String raw) {
