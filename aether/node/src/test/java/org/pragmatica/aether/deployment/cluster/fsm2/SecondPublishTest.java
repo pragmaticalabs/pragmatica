@@ -391,9 +391,8 @@ class SecondPublishTest {
         assertThat(heldOf(ClusterModel.SubmitKind.ROLLBACK)).as("control: rollbacks in flight").hasSize(1);
         assertThat(heldOf(ClusterModel.SubmitKind.FAILURE)).as("control: the failure of orders in flight").isNotEmpty();
         h.holdKinds = Set.of();
-        heldOf(ClusterModel.SubmitKind.ROLLBACK).forEach(this::settleLate);
+        commitTogether(ClusterModel.SubmitKind.ROLLBACK, ClusterModel.SubmitKind.FAILURE);
         assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 failed").isEqualTo("ROLLED_BACK");
-        heldOf(ClusterModel.SubmitKind.FAILURE).forEach(this::settleLate);
         assertOrdersRunsUnmarked();
     }
 
@@ -463,8 +462,7 @@ class SecondPublishTest {
         h.advanceBySeconds(10);
         assertThat(heldOf(ClusterModel.SubmitKind.ROLLBACK)).as("control: rollbacks in flight").hasSize(1);
         h.holdKinds = Set.of();
-        heldOf(ClusterModel.SubmitKind.FAILURE).forEach(this::settleLate);
-        heldOf(ClusterModel.SubmitKind.ROLLBACK).forEach(this::settleLate);
+        commitTogether(ClusterModel.SubmitKind.FAILURE, ClusterModel.SubmitKind.ROLLBACK);
         assertOrdersRunsUnmarked();
         assertThat(statusOf(SHOP_V3)).as("control: 3.0.0 is aborted").isEqualTo("ROLLED_BACK");
         assertThat(h.submits(ClusterModel.SubmitKind.ROLLBACK)).as("rollbacks sent: the refused one and the next").hasSize(2);
@@ -1111,6 +1109,16 @@ class SecondPublishTest {
                      .stream()
                      .filter(submission -> submission.kind() == kind)
                      .toList();
+    }
+
+    /// The held submissions reach the committed state in this order, before any node or the FSM sees the first of them.
+    private void commitTogether(ClusterModel.SubmitKind first, ClusterModel.SubmitKind second) {
+        Stream.of(first, second)
+              .flatMap(kind -> heldOf(kind).stream())
+              .toList()
+              .forEach(submission -> h.settle(submission, h.applyHeld(submission.correlationId())));
+        h.drain();
+        nodesFollowTheirGoals();
     }
 
     /// Orders 1.0.0 has all its instances again, and no mark, a minute later.
