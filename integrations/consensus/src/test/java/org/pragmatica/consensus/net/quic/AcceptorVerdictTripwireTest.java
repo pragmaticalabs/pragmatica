@@ -16,7 +16,6 @@ import java.util.stream.IntStream;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.BootTokens;
-import org.pragmatica.consensus.net.NodeInfo;
 import org.pragmatica.consensus.net.quic.PeerState.AttachResult;
 import org.pragmatica.consensus.net.quic.TransportTripwireFixtures.TripwireTopology;
 import org.pragmatica.lang.Option;
@@ -72,9 +71,11 @@ class AcceptorVerdictTripwireTest {
     void dialer_keepsFramesBuffered_whileATombstonedAcceptorRefuses_andTheyArriveInOrderAfterReadmission() {
         var acceptorTopology = topologyOf(HIGH);
         var acceptor = startedNetwork(acceptorTopology, recordingRouter(), networks);
-        var dialer = startedNetwork(topologyOf(LOW), MessageRouter.mutable(), networks);
+        var dialerTopology = topologyOf(LOW);
+        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable(), networks);
 
         acceptor.seedPeerForTests(LOW, tombstoneOf(LOW));
+        dialerTopology.addPeer(infoOf(HIGH, acceptor));
         bufferFrames(dialer, LOW, HIGH, StreamType.CONSENSUS, FRAMES);
         var attaches = observeAttaches(dialer);
 
@@ -84,7 +85,7 @@ class AcceptorVerdictTripwireTest {
 
         assertNoHelloAndBufferWhole(acceptor, dialer, HIGH, attaches);
 
-        acceptorTopology.addPeer(NodeInfo.nodeInfo(LOW, infoOf(LOW, dialer).address()));
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
         dialer.dialForTests(infoOf(HIGH, acceptor), false);
         awaitTrue(() -> received.size() >= FRAMES, AWAIT, "the kept frames arrived after the readmission");
 
@@ -95,9 +96,11 @@ class AcceptorVerdictTripwireTest {
     /// dialer's handshake, so one successful dial plus the first buffered frame next proves the Hello was the first frame.
     @Test
     void acceptedDial_getsTheHelloFirst_whenTheAcceptorsOwnBufferIsFull() {
-        var acceptor = startedNetwork(topologyOf(HIGH), MessageRouter.mutable(), networks);
+        var acceptorTopology = topologyOf(HIGH);
+        var acceptor = startedNetwork(acceptorTopology, MessageRouter.mutable(), networks);
         var dialer = startedNetwork(topologyOf(LOW), recordingRouter(), networks);
 
+        acceptorTopology.addPeer(infoOf(LOW, dialer));
         bufferFrames(acceptor, HIGH, LOW, StreamType.CONTROL, PeerState.OFFLINE_BUFFER_MAX);
         dialer.dialForTests(infoOf(HIGH, acceptor), false);
         awaitTrue(() -> connected(dialer, HIGH) && !received.isEmpty(),
@@ -113,11 +116,13 @@ class AcceptorVerdictTripwireTest {
     @Test
     void dialer_keepsFramesBuffered_whenItsDialLosesTheDualDialRace() {
         var acceptor = startedNetwork(topologyOf(LOW), MessageRouter.mutable(), networks);
-        var dialer = startedNetwork(topologyOf(HIGH), MessageRouter.mutable(), networks);
+        var dialerTopology = topologyOf(HIGH);
+        var dialer = startedNetwork(dialerTopology, MessageRouter.mutable(), networks);
         var decisions = observeAttaches(acceptor);
         var attaches = observeAttaches(dialer);
 
         acceptor.seedPeerForTests(HIGH, connectedOverOwnDial(HIGH, LOW));
+        dialerTopology.addPeer(infoOf(LOW, acceptor));
         bufferFrames(dialer, HIGH, LOW, StreamType.CONSENSUS, FRAMES);
         dialer.dialForTests(infoOf(LOW, acceptor), true);
         awaitTrue(() -> !decisions.isEmpty(), AWAIT, "the acceptor arbitrated the dial");
@@ -137,7 +142,8 @@ class AcceptorVerdictTripwireTest {
         var dialerTokens = BootTokens.bootTokens(0x0011L);
 
         dialerTokens.onSelfRefused(reasons::add);
-        var dialer = startedDialer(dialerTokens);
+        var dialerTopology = topologyOf(LOW).addPeer(infoOf(HIGH, acceptor));
+        var dialer = startedDialer(dialerTopology, dialerTokens);
         var attaches = observeAttaches(dialer);
 
         acceptor.setBootTokens(registryRetiring(LOW));
@@ -172,9 +178,9 @@ class AcceptorVerdictTripwireTest {
         return router;
     }
 
-    private QuicClusterNetwork startedDialer(BootTokens tokens) {
+    private QuicClusterNetwork startedDialer(TripwireTopology topology, BootTokens tokens) {
         var codec = LaneProbe.codec();
-        var network = new QuicClusterNetwork(topologyOf(LOW),
+        var network = new QuicClusterNetwork(topology,
                                              codec,
                                              codec,
                                              MessageRouter.mutable(),
