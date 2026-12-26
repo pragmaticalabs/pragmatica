@@ -770,10 +770,10 @@ public sealed interface TopologyAssembly {
         }
     }
 
-    /// The FSM half of the cluster topology manager's synchronous drain sink (#3754): the leader's drain command is routed through
+    /// The FSM half of the leader's drain (#3754): the drain command, whatever its origin, is routed through
     /// the authoritative `MembershipFsm` as a `DrainRequested` event, so the target moves to DEPARTING instead of the drain bypassing
     /// the FSM. The holder is deref'd lazily: the sink is wired before the FSM exists, and before it the registry add alone applies
-    /// (boot window only). `DrainSink.synchronous` calls it after the gate returned, never under the manager's monitor.
+    /// (boot window only). [TopologyDrains] calls it when the drain is commanded (#4457), on the shared scheduler, never under the manager's monitor.
     static Consumer<NodeId> fsmDrainRequested(AtomicReference<MembershipFsm> membershipFsmRef) {
         return target -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target));
     }

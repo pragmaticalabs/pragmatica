@@ -898,8 +898,10 @@ public final class MembershipFsm {
         withMember(id, tracking -> tracking.dispatch(new JoinGraceExpiredNeverHealthy()));
     }
 
-    /// Operator / controller requested `id` drain gracefully (M10, cluster-topology-overhaul
-    /// Wave 7 — the drain command is routed THROUGH the FSM instead of bypassing it). Drives
+    /// The drain of `id`, an operator's or the controller's, is commanded (M10, cluster-topology-overhaul
+    /// Wave 7 — the drain command is routed THROUGH the FSM instead of bypassing it). Called when the
+    /// drain is commanded, never while it waits behind another one (#4457): a waiting node stays an
+    /// ordinary member and its DEPARTING timeout has not started. Drives
     /// OBSERVED/MEMBER/SUSPECT → DEPARTING: the target stops counting toward effective and the
     /// DEPARTING timeout (H2) terminalizes it if it goes silent; a `SwimHealthy` does not take it back,
     /// whatever its incarnation (#4648). When the timeout finds the DRAIN unacknowledged and no

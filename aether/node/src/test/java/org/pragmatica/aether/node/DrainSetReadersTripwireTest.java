@@ -68,9 +68,11 @@ class DrainSetReadersTripwireTest {
     /// names `drainTargets` no longer (2 became 0). `DeparturePushRun.drainTargets` is a
     /// different, private method of the DHT that shares the name; it is counted here so the pin names it. Since #3256 the deadline close
     /// picks the holders to probe from the acked holders outside the leaving set and no longer calls it (DeparturePushRun 6 became 5).
+    /// #4457: the leader's push check reads it, handed over once by `AetherNode`: a push is accepted from a node whose drain this leader commands.
     @Test
-    void drainTargets_isReadByTheSinkOnly() {
-        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("DeparturePushRun.java", 5),
+    void drainTargets_isReadByTheSinkAndThePushCheckOnly() {
+        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("AetherNode.java", 1),
+                                                             Map.entry("DeparturePushRun.java", 5),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }

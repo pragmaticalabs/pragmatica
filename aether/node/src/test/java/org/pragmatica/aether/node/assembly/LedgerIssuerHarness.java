@@ -76,6 +76,7 @@ public final class LedgerIssuerHarness {
     Set<NodeId> counted = Set.of(A, B, C);
     private final List<Runnable> beforeLedgerCommit = new ArrayList<>();
     private int ledgerTransactions;
+    private boolean drainsWired;
     private final DrainLedgerWriter writer;
 
     public LedgerIssuerHarness() {
@@ -125,9 +126,14 @@ public final class LedgerIssuerHarness {
         return writer;
     }
 
-    /// The topology manager's drain wiring (request, clear, release).
+    /// The topology manager's drain wiring (request, clear, release). A commanded drain is told to [#fsm], as production wires it, until the test takes
+    /// a [TopologyDrains#sink] of its own.
     TopologyDrains topologyDrains() {
-        return TopologyDrains.topologyDrains(writer, roster());
+        var drains = TopologyDrains.topologyDrains(writer, roster());
+
+        drains.sink(fsm::onDrainRequested);
+        drainsWired = true;
+        return drains;
     }
 
     /// The topology manager's drain wiring over `other`, a writer a test built over this fixture's ledger, tokens and registry.
@@ -165,8 +171,12 @@ public final class LedgerIssuerHarness {
     }
 
     /// The issuer channel under test: what the route and the topology manager both end in.
+    /// The topology manager's wiring tells membership of its drains too, so it is there first, as in production.
     public NodeLifecycleRoutes.DrainPort port() {
-        return DrainAssembly.drainPort(writer, fsm, roster());
+        if (!drainsWired) {
+            topologyDrains();
+        }
+        return DrainAssembly.drainPort(writer, roster());
     }
 
     /// The cluster apply seam over the real store, with the one-shot hook of [#beforeNextLedgerCommit].

@@ -344,6 +344,16 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         pinListener.set(listener);
     }
 
+    /// The leadership term the registry's projection is stamped with now; `0` outside a tenure.
+    long leadershipTerm() {
+        return rederiving.leadershipTerm();
+    }
+
+    /// Whether `term` is the term of the tenure this node holds now.
+    boolean inTenure(long term) {
+        return term != Rederiving.NO_TENURE && term == leadershipTerm();
+    }
+
     /// Whether the committed ledger holds the entry the attempt `attempt` opened.
     boolean holdsEntryOf(AcceptId attempt) {
         return ledger.get()

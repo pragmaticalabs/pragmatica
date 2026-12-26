@@ -83,6 +83,7 @@ public sealed interface DrainAssembly {
                                 InvocationHandler invocationHandler,
                                 AtomicReference<BooleanSupplier> workerProjectionFreshRef,
                                 AtomicReference<Predicate<NodeId>> departingSendersRef,
+                                Supplier<Set<NodeId>> pinnedDrains,
                                 ClusterSyncCollector metricsCollector,
                                 DHTRebalancer dhtRebalancer,
                                 DHTTopologyListener dhtTopologyListener,
@@ -181,7 +182,9 @@ public sealed interface DrainAssembly {
         var departurePushObserverRef = new AtomicReference<Function<String, DeparturePushObserver>>(_ -> DeparturePushObserver.noop());
         var movementDrain = new AtomicReference<Option<CommunityDrainCoordinator>>(Option.none());
 
-        departingSendersRef.set(DhtDeparturePush.departingSenders(metricsCollector, dhtTopologyListener));
+        departingSendersRef.set(DhtDeparturePush.departingSenders(metricsCollector,
+                                                                  dhtTopologyListener,
+                                                                  in.pinnedDrains()));
         var dhtDeparturePush = DhtDeparturePush.dhtDeparturePush(dhtRebalancer,
                                                                  metricsCollector,
                                                                  config.self(),
@@ -311,7 +314,6 @@ public sealed interface DrainAssembly {
         return new QuorumLossDrain(quorumLossChain,
                                    coreAbsenceDetector,
                                    drainPort(drainLedgerWriter,
-                                             membershipFsm,
                                              DrainRoster.drainRoster(() -> installedVoterIds(clusterNode),
                                                                      () -> Option.some(membershipFsm),
                                                                      in.kvStore(),
@@ -332,23 +334,21 @@ public sealed interface DrainAssembly {
     }
 
     /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
-    /// through the [DrainSink] (the FSM is told once it is committed), and the pending read is the committed ledger's open entries. A
+    /// through the [DrainSink], and the pending read is the committed ledger's open entries. A
     /// seam of its own so a test can pin both halves without building the quorum-loss inputs.
-    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer,
-                                                   MembershipFsm membershipFsm,
-                                                   DrainRoster roster) {
+    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer, DrainRoster roster) {
         var sink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
                                                                                roster,
                                                                                target,
                                                                                attempt,
                                                                                roster::floorFor),
-                                           membershipFsm::onDrainRequested);
+                                           _ -> {});
         var forcedSink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
                                                                                      roster,
                                                                                      target,
                                                                                      attempt,
                                                                                      _ -> Floor.none()),
-                                                 membershipFsm::onDrainRequested);
+                                                 _ -> {});
 
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
                                                       target -> forcedSink.request(target, DrainGate.always()),

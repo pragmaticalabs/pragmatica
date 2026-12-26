@@ -5,6 +5,7 @@
 package org.pragmatica.aether.node;
 
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -116,12 +117,22 @@ public sealed interface DhtDeparturePush {
     }
 
     /// The RECEIVING side (#1818 round 3): the senders a departure push is accepted from. A node is departing
-    /// if the leader's latest drain set names it, or this node's membership saw it enter DEPARTING. Both are
+    /// if the leader's latest drain set names it, this node's membership saw it enter DEPARTING, or this node is
+    /// the leader and commands its drain (`pinnedDrains`, #4457). The leader receives no ping of its own, and its
+    /// membership forgets a node whose drain it withdrew, although the command stands and the node may still leave:
+    /// without the third source the leader would refuse every push of that node. All three are
     /// read per push, so a drain commanded after the push was built is still honoured. A push from any
-    /// other node is refused and nacked, so its sender keeps the batch at risk.
-    static Predicate<NodeId> departingSenders(ClusterSyncCollector drainCommands, DHTTopologyListener topology) {
+    /// other node is refused and nacked, so its sender keeps the batch at risk. Not covered: the command's own end
+    /// (its ledger entry ended) while the node still pushes.
+    ///
+    /// The same answer drops a node from the view a pushed entry is placed in. A node named here too long, by a
+    /// former leader's last pin, only moves this receiver earlier in that view: it takes a copy more, never one less.
+    static Predicate<NodeId> departingSenders(ClusterSyncCollector drainCommands,
+                                              DHTTopologyListener topology,
+                                              Supplier<Set<NodeId>> pinnedDrains) {
         return sender -> drainCommands.commandedDrainNodes()
-                                      .contains(sender) || topology.isDeparting(sender);
+                                      .contains(sender) || topology.isDeparting(sender) || pinnedDrains.get()
+                                                                                                       .contains(sender);
     }
 
     record unused() implements DhtDeparturePush {}

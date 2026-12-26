@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -39,8 +40,8 @@ import static org.pragmatica.lang.Promise.resolved;
 
 /// The cluster topology manager's drains, written to the drain ledger through the [DrainLedgerWriter] (#3413 P11a).
 ///
-/// The manager asks for a drain with a node id: [#request] is the ledger's ACCEPT with origin MANAGER, and the membership state machine is
-/// told only once the ACCEPT is committed ([#sink]). When its grace-terminate or withdrawal ends the drain, [#clear] is the ledger's END
+/// The manager asks for a drain with a node id: [#request] is the ledger's ACCEPT with origin MANAGER. The membership state machine is told of a
+/// drain, whatever its origin, only when the drain is commanded ([#pinned], #4457): a node whose drain waits stays an ordinary member. When its grace-terminate or withdrawal ends the drain, [#clear] is the ledger's END
 /// CLEARED: the ledger decides, so an entry that has already started (or is no longer queued) is left as it is, and a node id needs no
 /// held id.
 ///
@@ -112,6 +113,20 @@ final class TopologyDrains {
     /// committed entry is no longer in the ledger, or with its attempt.
     private final ConcurrentMap<AcceptId, Consumer<WaitEnd>> waits = new ConcurrentHashMap<>();
 
+    /// Tells the membership state machine that a node is ordered to leave ([#sink] sets it).
+    private final AtomicReference<Consumer<NodeId>> membership = new AtomicReference<>(_ -> {});
+
+    /// The last command membership was told of. One is enough: one drain is commanded at a time.
+    private final AtomicReference<Option<Command>> told = new AtomicReference<>(Option.none());
+
+    /// A drain commanded in one tenure. The projection repeats on every ledger step and DEAD edge, and a second order would undo a withdrawal, so an
+    /// attempt is told once per tenure; the next leader, or this node in its next tenure, commands it anew.
+    private record Command(AcceptId attempt, long term) {
+        static Command command(AcceptId attempt, long term) {
+            return new Command(attempt, term);
+        }
+    }
+
     private TopologyDrains(DrainLedgerWriter writer, DrainRoster roster) {
         this.writer = writer;
         this.roster = roster;
@@ -125,11 +140,14 @@ final class TopologyDrains {
         return drains;
     }
 
-    /// The sink the topology manager requests its drains through: the ledger's ACCEPT by [#request], then the membership state machine
-    /// through `fsmCall`. One place binds the two, so the wiring is the one the tests drive.
+    /// The sink the topology manager requests its drains through: the ledger's ACCEPT by [#request]. `fsmCall` tells the membership state machine, and
+    /// it runs when a drain is commanded ([#pinned]), so the ACCEPT itself tells it nothing. One place binds the two, so the wiring is the one the
+    /// tests drive.
     DrainSink sink(Consumer<NodeId> fsmCall) {
+        membership.set(fsmCall);
+
         return DrainSink.acknowledging(this::request,
-                                       fsmCall,
+                                       _ -> {},
                                        this::handOver,
                                        this::adopt,
                                        writer::beginTenure,
@@ -165,13 +183,38 @@ final class TopologyDrains {
                      .collect(Collectors.toUnmodifiableSet());
     }
 
-    /// The registry was projected with `head` pinned: the wait of its attempt ends commanded, and the wait of every attempt whose committed entry has
-    /// left the ledger ends too.
+    /// The registry was projected with `head` pinned: membership is told of the command, the wait of its attempt ends commanded, and the wait of every
+    /// attempt whose committed entry has left the ledger ends too.
     @Contract
     private void pinned(Option<OpenDrain> head) {
+        head.onPresent(this::tellMembership);
         head.flatMap(entry -> Option.option(waits.remove(entry.acceptId())))
             .onPresent(ended -> ended.accept(WaitEnd.COMMANDED));
         held.values().forEach(this::endWaitIfEnded);
+    }
+
+    /// Outside a tenure nothing is told: a follower projects on DEAD edges too, and it commands nothing. An entry the ledger no longer holds is an older
+    /// projection's. The call is handed off, because the projection may run under another member's guard.
+    @Contract
+    private void tellMembership(OpenDrain head) {
+        var command = Command.command(head.acceptId(), writer.leadershipTerm());
+
+        if (commanded(command) && !told.getAndSet(Option.some(command)).equals(Option.some(command))) {
+            SharedScheduler.schedule(() -> tellIfCommanded(head.target(), command),
+                                     TimeSpan.timeSpan(0).nanos());
+        }
+    }
+
+    /// Judged again where it runs: the drain may have ended, or the tenure, between the projection and here.
+    @Contract
+    private void tellIfCommanded(NodeId target, Command command) {
+        if (commanded(command)) {
+            membership.get().accept(target);
+        }
+    }
+
+    private boolean commanded(Command command) {
+        return writer.inTenure(command.term()) && writer.holdsEntryOf(command.attempt());
     }
 
     /// Reads the ledger only, never membership: it may run under the manager's monitor.

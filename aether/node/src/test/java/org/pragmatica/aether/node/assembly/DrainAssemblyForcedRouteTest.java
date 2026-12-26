@@ -41,7 +41,7 @@ class DrainAssemblyForcedRouteTest {
         h.admitted(A, 7L);
         h.topologyDrains();
         soleActiveHost(h);
-        var port = DrainAssembly.drainPort(h.writer(), h.fsm, rosterWithSliceRows(h));
+        var port = DrainAssembly.drainPort(h.writer(), rosterWithSliceRows(h));
 
         var plain = port.request(A).await(BOUND);
 

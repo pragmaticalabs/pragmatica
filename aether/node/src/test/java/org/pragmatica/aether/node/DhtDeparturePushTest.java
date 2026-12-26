@@ -15,6 +15,7 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.deployment.membership.ntt.DepartureOutcome;
 import org.pragmatica.aether.deployment.membership.ntt.DrainWindow;
 import org.pragmatica.aether.metrics.ClusterSyncCollector;
+import org.pragmatica.aether.node.assembly.LedgerIssuerHarness;
 import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPing;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -25,6 +26,7 @@ import org.pragmatica.consensus.net.NetworkServiceMessage.DisconnectNode;
 import org.pragmatica.consensus.net.NetworkServiceMessage.ListConnectedNodes;
 import org.pragmatica.consensus.net.NetworkServiceMessage.Send;
 import org.pragmatica.dht.ConsistentHashRing;
+import org.pragmatica.dht.DHTAntiEntropy;
 import org.pragmatica.dht.DHTConfig;
 import org.pragmatica.dht.DHTMessage;
 import org.pragmatica.dht.DHTNetwork;
@@ -46,6 +48,7 @@ import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.lang.io.TimeSpan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
 /// Pins the wiring that carries the leader's co-drain set to the DHT departure push (#1818): the
@@ -267,7 +270,7 @@ class DhtDeparturePushTest {
         collector.setMetricsProducerEligibility(_ -> true);
         collector.setPingAuthority(LEADER::equals, LEADER::equals);
 
-        var accepts = DhtDeparturePush.departingSenders(collector, topology);
+        var accepts = DhtDeparturePush.departingSenders(collector, topology, Set::of);
 
         assertThat(accepts.test(CO_DRAINER)).as("nothing commanded yet").isFalse();
 
@@ -277,6 +280,58 @@ class DhtDeparturePushTest {
         assertThat(accepts.test(CO_DRAINER)).as("named by the leader's drain set").isTrue();
         assertThat(accepts.test(membershipDeparting)).as("seen entering DEPARTING").isTrue();
         assertThat(accepts.test(bystander)).isFalse();
+    }
+
+    /// #4457, the leader as receiver: it commands the drain, its membership withdraws it at the DEPARTING timeout, and the node that got the command
+    /// late still pushes. The command stands, so the push is applied, also for a key the drainer is no replica of. The real ledger writer pins the
+    /// drain and the real anti-entropy judges the push. Red when: the push check does not read the leader's own pinned drains.
+    @Test
+    void pushToTheLeader_afterItsWithdrawalOfACommandedDrain_isAccepted_forAKeyTheDrainerIsNoReplicaOf() {
+        var ledger = new LedgerIssuerHarness();
+        var ring = ConsistentHashRing.<NodeId>consistentHashRing();
+        RING_MEMBERS.forEach(ring::addNode);
+        var node = DHTNode.dhtNode(SELF, memoryStorageEngine(), ring, CONFIG);
+        var topology = DHTTopologyListener.dhtTopologyListener(node);
+        var collector = ClusterSyncCollector.clusterSyncCollector(SELF, new SilentClusterNetwork());
+        var acks = new CopyOnWriteArrayList<DHTMessage.MigrationDataAck>();
+        var antiEntropy = DHTAntiEntropy.dhtAntiEntropy(node,
+                                                        AcceptingTransports.acceptingDht((_, message) -> recordAck(acks, message)),
+                                                        DhtDeparturePush.departingSenders(collector, topology, ledger.registry::drainTargets));
+        var key = keyOfSelfWithout(ring, CO_DRAINER);
+
+        antiEntropy.onMigrationDataResponse(departurePush("before", key));
+        await().untilAsserted(() -> assertThat(acks).as("control: no drain is commanded, the push is refused").extracting(DHTMessage.MigrationDataAck::applied).containsExactly(false));
+
+        ledger.admitted(CO_DRAINER, 7L);
+        assertThat(ledger.operatorAccept(CO_DRAINER).await(TimeSpan.timeSpan(30).seconds()).isSuccess()).as("instrument: the ACCEPT committed").isTrue();
+        await().untilAsserted(() -> assertThat(ledger.registry.drainTargets()).as("instrument: the drain is commanded").containsExactly(CO_DRAINER));
+        topology.onNodeDraining(CO_DRAINER);
+        topology.onNodeRecovered(CO_DRAINER);
+
+        antiEntropy.onMigrationDataResponse(departurePush("after", key));
+        await().untilAsserted(() -> assertThat(acks).as("the push is applied and acknowledged").extracting(DHTMessage.MigrationDataAck::applied).containsExactly(false, true));
+        assertThat(node.getLocal(key).await(TimeSpan.timeSpan(30).seconds()).unwrap().isPresent()).as("the leader holds the pushed copy").isTrue();
+    }
+
+    private static DHTMessage.MigrationDataResponse departurePush(String requestId, byte[] key) {
+        var entry = new DHTMessage.KeyValue(key, "value".getBytes(StandardCharsets.UTF_8), 100L, 0L, 0L, 0L);
+
+        return new DHTMessage.MigrationDataResponse(requestId, CO_DRAINER, List.of(entry), true, List.of(CO_DRAINER));
+    }
+
+    private static void recordAck(List<DHTMessage.MigrationDataAck> acks, ProtocolMessage message) {
+        if (message instanceof DHTMessage.MigrationDataAck ack) {
+            acks.add(ack);
+        }
+    }
+
+    private static byte[] keyOfSelfWithout(ConsistentHashRing<NodeId> ring, NodeId other) {
+        return IntStream.range(0, 20_000)
+                        .mapToObj(i -> ("withdrawn-" + i).getBytes(StandardCharsets.UTF_8))
+                        .filter(candidate -> ring.nodesFor(candidate, 3).contains(SELF))
+                        .filter(candidate -> !ring.nodesFor(candidate, 3).contains(other))
+                        .findFirst()
+                        .orElseThrow();
     }
 
     /// A key SELF holds whose slot, once SELF leaves, is taken by `next` (the first node of the ring walk that does not already hold the key).

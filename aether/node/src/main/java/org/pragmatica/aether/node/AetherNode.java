@@ -3305,6 +3305,7 @@ public interface AetherNode extends ManageableNode {
                                                                                              invocationHandler,
                                                                                              workerProjectionFreshRef,
                                                                                              departingSendersRef,
+                                                                                             drainCommandRegistry::drainTargets,
                                                                                              metricsCollector,
                                                                                              dhtRebalancer,
                                                                                              dhtTopologyListener,

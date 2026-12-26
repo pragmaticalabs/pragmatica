@@ -1147,6 +1147,9 @@ public final class LeaderReconciler {
         // count below (deficit vs configuredCoreCount, quorum-safety, drain-victim pool,
         // in-flight fulfillment). A worker can neither fill a core deficit arithmetically nor
         // be drained to resolve a core surplus.
+        // The queued drains are read BEFORE the members (#4457): a drain that ends in between then leaves a node in neither, while the other order
+        // would count a node that is gone as one that stays and drain one too many.
+        var queuedDrains = ctm.queuedDrainTargets();
         var currentMembers = coreMembership.coreMembers().get();
         // Identity-match clear (provision-fulfillment signal). With the completed
         // "boot under the leader-supplied id" contract, the in-flight provisioning key is the
@@ -1255,7 +1258,7 @@ public final class LeaderReconciler {
                                ? computePeersToProvision(configuredCoreCount, effective)
                                : Set.<NodeId> of();
         var peersToDrain = quorumSafe
-                           ? computePeersToDrain(life, currentMembers, configuredCoreCount, effective)
+                           ? computePeersToDrain(life, currentMembers, queuedDrains, configuredCoreCount, effective)
                            : Set.<NodeId> of();
 
         dispatchProvisionActions(life, now, peersToProvision, currentMembers);
@@ -1670,11 +1673,15 @@ public final class LeaderReconciler {
     /// `configuredCoreCount` in a single pass — doing so drops the cluster below quorum and
     /// dissolves it. The nominal surplus is `effective - configured`, but drain victims can
     /// only ever come from CONFIRMED members (`currentMembers`); the maximum number safely
-    /// drainable is `currentMembers.size() - configuredCoreCount` (clamped at zero). When
+    /// drainable is the number of members that stay minus `configuredCoreCount` (clamped at zero). When
     /// `effective` is inflated above the confirmed-member count by in-flight provisioning
     /// placeholders (a replacement that was requested but has not joined), the floor binds
     /// and the drain set shrinks — down to nothing if confirmed members are already at or
     /// below the configured floor.
+    ///
+    /// A queued drain already takes its place (#4457): a member whose drain is asked for and not yet commanded is still a member, but it goes, so it
+    /// is subtracted from the surplus and from the members that stay, and it is neither a victim again nor capacity for a slice. So the drains asked
+    /// for never exceed the surplus, however many passes run while they wait.
     ///
     /// Drain-safety grace (Wave 2 defense in depth, #1055): NO victim whose membership age is below
     /// [`#drainSafetyGraceWindow`] is ever drained, whatever its shape (configured seed or EPHEMERAL
@@ -1687,12 +1694,15 @@ public final class LeaderReconciler {
     /// [`ReconcileIntent#drainCount`].
     private Set<NodeId> computePeersToDrain(OwnerLifetime life,
                                             Set<NodeId> currentMembers,
+                                            Set<NodeId> queuedDrains,
                                             int configuredCoreCount,
                                             int effectiveWithSurge) {
         var surge = surgeReplacements.get().get().size();
-        var effective = effectiveWithSurge - surge;
+        var staying = without(currentMembers, queuedDrains);
+        var going = currentMembers.size() - staying.size();
+        var effective = effectiveWithSurge - surge - going;
         var nominalExcess = effective - configuredCoreCount;
-        var floorHeadroom = Math.max(0, currentMembers.size() - configuredCoreCount);
+        var floorHeadroom = Math.max(0, staying.size() - configuredCoreCount);
         var drainCount = Math.max(0, Math.min(nominalExcess, floorHeadroom));
         // #3324: with auto-heal disabled a surplus core member is not drained on the cluster's own initiative. Asked through the accessor
         // the worker and community gates use, so the hold is raised as the same operator warning. #3358: asked on every quorum-safe pass,
@@ -1719,13 +1729,13 @@ public final class LeaderReconciler {
         }
 
         if (held) {
-            drainRefusals.retainOnly(currentMembers);
+            drainRefusals.retainOnly(staying);
 
             return Set.of();
         }
 
         var refusals = new ArrayList<DrainRefusal>();
-        var victims = selectDrainVictims(currentMembers, drainCount, refusals);
+        var victims = selectDrainVictims(staying, queuedDrains, drainCount, refusals);
 
         if (!mayAct(life)) {
             // The term ended mid-pass: the selection may have written after `deactivate` emptied the record, so the record ends here too.
@@ -1735,10 +1745,16 @@ public final class LeaderReconciler {
         }
 
         if (victims.size() < drainCount) {
-            deferYoungSurplusDrain(life, currentMembers, drainCount - victims.size(), refusals);
+            deferYoungSurplusDrain(life, staying, drainCount - victims.size(), refusals);
         }
 
         return victims;
+    }
+
+    private static Set<NodeId> without(Set<NodeId> nodes, Set<NodeId> removed) {
+        return nodes.stream()
+                    .filter(id -> !removed.contains(id))
+                    .collect(Collectors.toUnmodifiableSet());
     }
 
     /// Victim selection (Approach 3 — slice-owner demotion + ephemeral preference, leader never).
@@ -1756,8 +1772,8 @@ public final class LeaderReconciler {
     ///    own drain grace, independently of the deployment manager's eviction loop, so every slice it
     ///    hosts loses one instance until the deficit is re-placed. An owner is therefore taken only
     ///    if the guard confirms each hosted slice keeps at least its `minAvailable` ACTIVE instances
-    ///    on the [`#remainingNodes`] — which excludes non-members, members already DEPARTING under an
-    ///    earlier pass's DRAIN, and the victims already selected in this pass; a refused owner is
+    ///    on the [`#remainingNodes`] — which excludes non-members, members already DEPARTING, members
+    ///    whose drain is still queued, and the victims already selected in this pass; a refused owner is
     ///    skipped and its refusal recorded in `refusals`.
     /// 3. **Ephemeral preference** ([`#isEphemeral`]): within each ownership tier the pool is
     ///    partitioned into EPHEMERAL (CTM-provisioned, id carries a ULID suffix) and CONFIGURED
@@ -1785,18 +1801,21 @@ public final class LeaderReconciler {
     /// follow-up reconcile when the oldest young candidate matures). Within each partition the legacy
     /// stable reversed-id iteration order is preserved for determinism. A member with no readable age
     /// is treated as mature (legacy behaviour).
-    private Set<NodeId> selectDrainVictims(Set<NodeId> currentMembers, int drainCount, List<DrainRefusal> refusals) {
+    private Set<NodeId> selectDrainVictims(Set<NodeId> staying,
+                                           Set<NodeId> queuedDrains,
+                                           int drainCount,
+                                           List<DrainRefusal> refusals) {
         var self = presenceSampler.self();
-        var others = currentMembers.stream()
-                                   .filter(id -> !id.equals(self))
-                                   .filter(this::pastDrainSafetyGrace)
-                                   .sorted(Comparator.comparing(NodeId::id).reversed())
-                                   .toList();
+        var others = staying.stream()
+                            .filter(id -> !id.equals(self))
+                            .filter(this::pastDrainSafetyGrace)
+                            .sorted(Comparator.comparing(NodeId::id).reversed())
+                            .toList();
         var drainable = others.stream().filter(this::drainableNow).toList();
         var victims = new LinkedHashSet<NodeId>();
 
         drainRefusals.retainOnly(others);
-        appendTieredVictims(victims, drainable, drainCount, refusals);
+        appendTieredVictims(victims, drainable, queuedDrains, drainCount, refusals);
 
         return Set.copyOf(victims);
     }
@@ -1813,6 +1832,7 @@ public final class LeaderReconciler {
     @Contract
     private void appendTieredVictims(Set<NodeId> victims,
                                      List<NodeId> candidates,
+                                     Set<NodeId> queuedDrains,
                                      int drainCount,
                                      List<DrainRefusal> refusals) {
         var nonOwners = nonSliceOwners(candidates);
@@ -1820,8 +1840,8 @@ public final class LeaderReconciler {
 
         appendVictims(victims, ephemeralCandidates(nonOwners), drainCount);
         appendVictims(victims, configuredCandidates(nonOwners), drainCount);
-        appendGuardedVictims(victims, ephemeralCandidates(owners), drainCount, refusals);
-        appendGuardedVictims(victims, configuredCandidates(owners), drainCount, refusals);
+        appendGuardedVictims(victims, ephemeralCandidates(owners), queuedDrains, drainCount, refusals);
+        appendGuardedVictims(victims, configuredCandidates(owners), queuedDrains, drainCount, refusals);
     }
 
     /// The members that own no active slices — the preferred victim tier.
@@ -1860,9 +1880,11 @@ public final class LeaderReconciler {
     @Contract
     private void appendGuardedVictims(Set<NodeId> victims,
                                       List<NodeId> candidates,
+                                      Set<NodeId> queuedDrains,
                                       int drainCount,
                                       List<DrainRefusal> refusals) {
-        var liveNodes = coreMembership.allMembers().get();
+        var liveNodes = without(coreMembership.allMembers().get(),
+                                queuedDrains);
 
         for (var id : candidates) {
             if (victims.size() >= drainCount) {
@@ -1878,12 +1900,12 @@ public final class LeaderReconciler {
     }
 
     /// The nodes whose ACTIVE slice instances still count if `candidate` is drained: the FSM's
-    /// counted members (MEMBER + SUSPECT, workers included — slices are placed on workers too), minus
-    /// this pass's `victims` and `candidate`. The counted set is the reconciler's existing record of an
-    /// outstanding drain: every DRAIN it dispatches reaches `MembershipFsm#onDrainRequested` through the
-    /// CTM drain sink, which moves the target to DEPARTING, and DEPARTING does not count. So an earlier
-    /// pass's victim that has not yet left — whose `NodeArtifact` entries survive until DECOMMISSIONED —
-    /// is not counted as capacity, and neither is a node that has already left membership.
+    /// counted members (MEMBER + SUSPECT, workers included — slices are placed on workers too) without a
+    /// queued drain, minus this pass's `victims` and `candidate`. A drain is outstanding in one of two
+    /// records: while it waits its target is in [`ClusterTopologyManager#queuedDrainTargets`], and once it
+    /// is commanded the target is DEPARTING, which does not count. So an earlier pass's victim that has not
+    /// yet left — whose `NodeArtifact` entries survive until DECOMMISSIONED — is not counted as capacity,
+    /// and neither is a node that has already left membership.
     private static Set<NodeId> remainingNodes(Set<NodeId> liveNodes, Set<NodeId> victims, NodeId candidate) {
         return liveNodes.stream()
                         .filter(id -> !id.equals(candidate))

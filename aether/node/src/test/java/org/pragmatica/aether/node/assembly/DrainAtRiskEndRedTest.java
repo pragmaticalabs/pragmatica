@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.assembly;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -186,6 +187,7 @@ class DrainAtRiskEndRedTest {
                                                       Mockito.mock(InvocationHandler.class),
                                                       new AtomicReference<BooleanSupplier>(() -> true),
                                                       new AtomicReference<Predicate<NodeId>>(_ -> false),
+                                                      Set::of,
                                                       Mockito.mock(ClusterSyncCollector.class),
                                                       rebalancer,
                                                       Mockito.mock(DHTTopologyListener.class),
