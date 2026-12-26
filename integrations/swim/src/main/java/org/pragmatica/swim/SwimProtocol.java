@@ -513,6 +513,8 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// [#transportConnected] reports that link down, and `PeerReachable` retracts it while the
     /// link is connected; a `PEER_UNRESPONSIVE` hint counts with the link connected, survives
     /// `PeerReachable`, and is retracted by a ClusterSync pong (`PeerResponsive`).
+    /// A sign of life drops the hint, except for a link that is still down (#4798): that `LINK_LOST` stays as this
+    /// node's own evidence and only stops shortening the window, until the link is lost again ([#afterSignOfLife]).
     /// Retracting transport's own stale link evidence is not reporting life: SWIM
     /// gossip/probe state is the sole authority on liveness/recovery, and nothing here moves a
     /// peer toward ALIVE. FAULTY still requires the window to expire WITHOUT refutation.
@@ -998,7 +1000,23 @@ public final class SwimProtocol implements SwimMessageHandler {
     @NullReturn
     private static TransportHintState withoutPeerUnresponsive(NodeId peer, TransportHintState state) {
         return state.linkLost()
-               ? TransportHintState.transportHintState(TransportObservation.HintOrigin.LINK_LOST)
+               ? state.withoutUnresponsive()
+               : null;
+    }
+
+    /// What a sign of life of `peer` leaves of its hint (#4798): "link lost" is a fact about the link, so it stays while
+    /// the link is down, marked as answered; everything else goes.
+    private void answerTransportHint(NodeId peer) {
+        requireConfined("answerTransportHint");
+        var linkDown = !transportConnected.test(peer);
+
+        transportHints.computeIfPresent(peer, (_, state) -> afterSignOfLife(state, linkDown));
+    }
+
+    @NullReturn
+    private static TransportHintState afterSignOfLife(TransportHintState state, boolean linkDown) {
+        return state.linkLost() && linkDown
+               ? state.answered()
                : null;
     }
 
@@ -1007,7 +1025,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     ///
     /// 1. Record the per-peer hint, tagged with its `origin`, so the suspect-window evaluation
     ///    ([#expiryWindowMs]) is floored to [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] while the hint is
-    ///    current ([#hasCurrentTransportDeathHint]) and two nodes accuse the peer. The hint itself
+    ///    current and unanswered ([#hasShorteningTransportHint]) and two nodes accuse the peer. The hint itself
     ///    accuses nobody (#4798).
     /// 2. INITIATE suspicion NOW for a peer we have positive prior-liveness evidence on —
     ///    `everSeenHealthy` AND currently `ALIVE` ([#initiateTransportDrivenSuspicion]). The
@@ -1043,7 +1061,7 @@ public final class SwimProtocol implements SwimMessageHandler {
     /// probes (or their Lifeguard LHM increments on timeout).
     private void probeFlooredSuspect(NodeId peer) {
         option(members.get(peer)).filter(member -> member.state() == MemberState.SUSPECT)
-              .filter(_ -> hasCurrentTransportDeathHint(peer))
+              .filter(_ -> hasShorteningTransportHint(peer))
               .filter(_ -> noPendingProbeOf(peer))
               .onPresent(member -> probeTarget(member,
                                                lifetime.get()));
@@ -1754,6 +1772,8 @@ public final class SwimProtocol implements SwimMessageHandler {
         suspicions.remove(peer);
         memberFirstSeenAt.remove(peer);
         lastProbedAt.remove(peer);
+        // The link was lost to the process that is gone, not to a later one under the same id (#4798).
+        transportHints.remove(peer);
         faultyStampedAtMs.remove(peer);
         coldBootSuppressedFaulty.remove(peer);
         transportVetoedFaulty.remove(peer);
@@ -2025,13 +2045,13 @@ public final class SwimProtocol implements SwimMessageHandler {
     }
 
     /// The window `suspicion` expires on: its dogpile window scaled by the cluster size
-    /// ([#clusterSizeWindowMultiplier]). Current transport death evidence ([#hasCurrentTransportDeathHint]) shortens it
+    /// ([#clusterSizeWindowMultiplier]). An unanswered transport death hint ([#hasShorteningTransportHint]) shortens it
     /// to the floor, but only a verdict two accusers already share: the hint comes from the same observer over the same
     /// link as its own probe, so it is no second witness (#4798). Spec §4.1, §11.
     private long expiryWindowMs(NodeId nodeId, Suspicion suspicion) {
         var windowMs = scaledByClusterSize(dogpileWindowMs(suspicion));
 
-        return hasTwoAccusers(suspicion) && hasCurrentTransportDeathHint(nodeId)
+        return hasTwoAccusers(suspicion) && hasShorteningTransportHint(nodeId)
                ? Math.min(windowMs, TRANSPORT_HINT_SUSPECT_FLOOR_MS)
                : windowMs;
     }
@@ -2060,6 +2080,14 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     private boolean isCurrentDeathEvidence(NodeId peer, TransportHintState state) {
         return state.peerUnresponsive() || (state.linkLost() && !transportConnected.test(peer));
+    }
+
+    /// Whether the evidence of [#hasCurrentTransportDeathHint] may also shorten the window of `peer` (#4798). A lost link
+    /// the peer has answered since may not: the peer lives without that link, so a short pause of it would be a death
+    /// verdict for as long as the link is down.
+    private boolean hasShorteningTransportHint(NodeId peer) {
+        return hasCurrentTransportDeathHint(peer) && option(transportHints.get(peer)).filter(TransportHintState::shortensWindow)
+                                                           .isPresent();
     }
 
     /// Runs on [#stateExecutor] (#3529): `member` is the state this transition decided on, and no other mutation
@@ -3784,7 +3812,6 @@ public final class SwimProtocol implements SwimMessageHandler {
         if (updated.state() == MemberState.ALIVE && updated.incarnation() > existing.incarnation()) {
             addMemberUpdate(updated);
         }
-
         // A suspect accused at a higher incarnation has refuted the older accusation in between, and this node missed it
         // (#4798). So the older accusers, this node included, and the time passed say nothing about the newer incarnation.
         if (existing.state() == MemberState.SUSPECT && updated.state() == MemberState.SUSPECT) {
@@ -4038,18 +4065,34 @@ public final class SwimProtocol implements SwimMessageHandler {
 
     /// Per-peer transport-hint state, one flag per `TransportObservation.HintOrigin` so a
     /// `LINK_LOST` retraction never discards a `PEER_UNRESPONSIVE` hint (#1061). A current
-    /// hint ([#hasCurrentTransportDeathHint]) shortens this peer's suspect-window evaluation
-    /// toward the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor.
-    record TransportHintState(boolean linkLost, boolean peerUnresponsive) {
+    /// hint ([#hasCurrentTransportDeathHint]) is this node's own evidence; it also shortens this peer's
+    /// suspect-window evaluation toward the [`#TRANSPORT_HINT_SUSPECT_FLOOR_MS`] floor, except a lost link that is
+    /// `answeredSinceLoss`: the peer gave a sign of life after it (#4798). A new `LINK_LOST` clears that flag.
+    record TransportHintState(boolean linkLost, boolean peerUnresponsive, boolean answeredSinceLoss) {
         static TransportHintState transportHintState(TransportObservation.HintOrigin origin) {
             return switch (origin) {
-                case LINK_LOST -> new TransportHintState(true, false);
-                case PEER_UNRESPONSIVE -> new TransportHintState(false, true);
+                case LINK_LOST -> new TransportHintState(true, false, false);
+                case PEER_UNRESPONSIVE -> new TransportHintState(false, true, false);
             };
         }
 
+        /// This state after the newer hint `other`.
         TransportHintState combine(TransportHintState other) {
-            return new TransportHintState(linkLost || other.linkLost(), peerUnresponsive || other.peerUnresponsive());
+            return new TransportHintState(linkLost || other.linkLost(),
+                                          peerUnresponsive || other.peerUnresponsive(),
+                                          answeredSinceLoss && !other.linkLost());
+        }
+
+        TransportHintState withoutUnresponsive() {
+            return new TransportHintState(linkLost, false, answeredSinceLoss);
+        }
+
+        TransportHintState answered() {
+            return new TransportHintState(linkLost, false, true);
+        }
+
+        boolean shortensWindow() {
+            return peerUnresponsive || !answeredSinceLoss;
         }
     }
 
@@ -4071,7 +4114,7 @@ public final class SwimProtocol implements SwimMessageHandler {
         // A healthy peer has no deferred FAULTY edge left to replay (#2077).
         transportVetoedFaulty.remove(peer);
         // SWIM's own healthy evidence supersedes any stale transport unreachable-bias.
-        transportHints.remove(peer);
+        answerTransportHint(peer);
         clearIsolationOnReconnect(peer);
         emitObservationOnEdge(peer, SwimHealth.HEALTHY, () -> new SwimObservation.HealthyObserved(peer, incarnation));
     }
