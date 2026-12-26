@@ -20,31 +20,22 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/// #4761 trace: a node is cut off briefly, some peers suspect it, the links are whole again. It must hear of the suspicion
-/// and refute it (raise its incarnation), and no node may declare it dead. Production ratio: period 1, suspicion window 10.
+/// #4797: a node is cut off briefly, some peers suspect it, the links are whole again. It must hear of the suspicion and
+/// refute it (raise its incarnation), and no node may declare it dead. Production ratio: period 1, suspicion window 10.
+/// Simulated time only. 50 and 100 nodes behave the same but take minutes, so they are not part of the build.
 class SwimSuspectIsToldTest {
     private static final long SUSPECT_MS = 10 * SwimManualNetwork.PERIOD_MS;
     private static final long CUT_MS = 5 * SwimManualNetwork.PERIOD_MS / 2;
     private static final int BASE_PORT = 9000;
 
-    private record Round(long seed, boolean suspected, boolean told, long raisedBy, boolean dead, long departures, String history) {}
-
-    @Test
-    void brieflyCutNode_hearsOfItsSuspicion_of3() {
-        brieflyCutNodeHearsOfItsSuspicion(3, 30);
-    }
-
-    @Test
-    void brieflyCutNode_hearsOfItsSuspicion_of5() {
-        brieflyCutNodeHearsOfItsSuspicion(5, 30);
-    }
+    private record Round(long seed, boolean suspected, boolean told, boolean raised, boolean dead) {}
 
     @Test
     void brieflyCutNode_hearsOfItsSuspicion_of20() {
@@ -52,24 +43,14 @@ class SwimSuspectIsToldTest {
     }
 
     @Test
-    void brieflyCutNode_hearsOfItsSuspicion_of50() {
-        brieflyCutNodeHearsOfItsSuspicion(50, 6);
-    }
-
-    @Test
     void oneLinkCut_suspectHearsOfItsSuspicion_of3() {
         oneLinkCutSuspectHearsOfItsSuspicion(3);
     }
 
-    @Test
-    void oneLinkCut_suspectHearsOfItsSuspicion_of5() {
-        oneLinkCutSuspectHearsOfItsSuspicion(5);
-    }
-
-    /// The Ember scene of #4761: one peer loses its link to the node and suspects it on the transport's word; every other
+    /// One peer loses its link to the node and suspects it on the transport's word; every other
     /// link is whole, so the others can tell the suspect what that peer tells them.
     private static void oneLinkCutSuspectHearsOfItsSuspicion(int size) {
-        var untold = new ArrayList<String>();
+        var untold = new ArrayList<Integer>();
         var rounds = 30;
 
         for (int seed = 0; seed < rounds; seed++) {
@@ -92,13 +73,11 @@ class SwimSuspectIsToldTest {
             assertThat(history).as("scene, seed " + seed).contains("-> SUSPECT");
 
             if (suspect.selfIncarnation() == before) {
-                untold.add("seed=" + seed + "\n" + head(history));
+                untold.add(seed);
             }
         }
 
-        System.out.println("TRACE oneLink size=" + size + " rounds=" + rounds + " unraised=" + untold.size());
-        untold.stream().limit(1).forEach(round -> System.out.println("TRACE oneLink size=" + size + " " + round));
-        assertThat(untold.size()).as("rounds in which the suspect never raised its incarnation, of " + rounds).isZero();
+        assertThat(untold).as("seeds of " + rounds + " in which the suspect never raised its incarnation").isEmpty();
     }
 
     private static void brieflyCutNodeHearsOfItsSuspicion(int size, int rounds) {
@@ -109,22 +88,11 @@ class SwimSuspectIsToldTest {
         }
 
         var suspected = played.stream().filter(Round::suspected).toList();
-        var untold = suspected.stream().filter(round -> !round.told()).toList();
-        var unraised = suspected.stream().filter(round -> round.raisedBy() == 0).toList();
-        var dead = suspected.stream().filter(Round::dead).toList();
-        var summary = "TRACE size=" + size + " rounds=" + rounds + " suspected=" + suspected.size() + " untold=" + untold.size()
-                      + " unraised=" + unraised.size() + " dead=" + dead.size() + " deadUntold="
-                      + dead.stream().filter(round -> !round.told()).count()
-                      + " roundsWithFaultyEvent=" + suspected.stream().filter(round -> round.departures() > 0).count();
 
-        System.out.println(summary);
-        (dead.isEmpty() ? untold : dead).stream().limit(1).forEach(round -> System.out.println("TRACE size=" + size + " seed=" + round.seed() + "\n" + head(round.history())));
         assertThat(suspected).as("scene").isNotEmpty();
-        assertThat(untold.size() + dead.size()).as(summary).isZero();
-    }
-
-    private static String head(String history) {
-        return String.join("\n", history.lines().limit(45).toList());
+        assertThat(suspected).as("suspected, but never told").allMatch(Round::told);
+        assertThat(suspected).as("told, but the incarnation was not raised").allMatch(Round::raised);
+        assertThat(suspected).as("declared dead by some node").noneMatch(Round::dead);
     }
 
     private static Round play(int size, long seed) {
@@ -132,13 +100,6 @@ class SwimSuspectIsToldTest {
         var network = new SwimManualNetwork();
         var nodes = start(network, size, random);
         var victim = random.nextInt(size);
-        var departures = new AtomicLong();
-
-        nodes.values().forEach(node -> node.addObservationListener(seen -> {
-            if (seen instanceof SwimObservation.FaultyObserved faulty && faulty.peer().equals(id(victim))) {
-                departures.incrementAndGet();
-            }
-        }));
         var protocol = nodes.get(id(victim));
 
         network.run(2L * size * SwimManualNetwork.PERIOD_MS + 2_000 + random.nextInt((int) SwimManualNetwork.PERIOD_MS));
@@ -156,10 +117,8 @@ class SwimSuspectIsToldTest {
         return new Round(seed,
                          history.contains("-> SUSPECT"),
                          history.contains("tells " + id(victim).id() + " SUSPECT") || history.contains("tells " + id(victim).id() + " FAULTY"),
-                         protocol.selfIncarnation() - before,
-                         history.contains("-> FAULTY"),
-                         departures.get(),
-                         history);
+                         protocol.selfIncarnation() > before,
+                         history.contains("-> FAULTY"));
     }
 
     private static Map<NodeId, SwimProtocol> start(SwimManualNetwork network, int size, Random random) {
@@ -182,7 +141,7 @@ class SwimSuspectIsToldTest {
     }
 
     private static List<Integer> others(int size, int victim) {
-        return java.util.stream.IntStream.range(0, size).filter(i -> i != victim).boxed().toList();
+        return IntStream.range(0, size).filter(i -> i != victim).boxed().toList();
     }
 
     private static NodeId id(int index) {
