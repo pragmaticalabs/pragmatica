@@ -83,7 +83,7 @@ class HttpRouteRegistryGatewaySpacerPositionTest {
     }
 
     @Test
-    @Disabled("#755 follow-up (B): positions are not carried through AetherValue.HttpRoute yet; enable when the tripwire above reddens")
+    @Disabled("#4771: positions are not carried through AetherValue.HttpRoute yet; enable when the tripwire above reddens")
     void gateway_spacerAtTheWrongSlot_isNoMatch() {
         assertThat(replicatedRoute().matchingShape("/users/edit/42").isEmpty()).isTrue();
     }
