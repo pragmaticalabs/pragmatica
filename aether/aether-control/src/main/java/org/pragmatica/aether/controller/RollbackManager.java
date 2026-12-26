@@ -21,7 +21,6 @@ import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.config.RollbackConfig;
 import org.pragmatica.aether.invoke.SliceFailureEvent;
 import org.pragmatica.aether.update.DeploymentState;
-import org.pragmatica.aether.slice.blueprint.SliceSpec;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ClusterConfigKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
@@ -933,7 +932,7 @@ public interface RollbackManager {
                                                                          decision,
                                                                          configWitness,
                                                                          now))
-                                     .onEmpty(() -> log.debug("[requestId={}] Rollback of {} not attempted: the target no longer names {} or this node is not the committed leader",
+                                     .onEmpty(() -> log.debug("[requestId={}] Rollback of {} not attempted: the slice has no target naming {}, or this node is not the committed leader",
                                                               event.requestId(),
                                                               rollbackArtifact.base(),
                                                               decision.failedVersion()))
@@ -949,21 +948,21 @@ public interface RollbackManager {
                                                       .equals(self));
             }
 
-            /// Empty when a committed target already names another version: someone moved it since the
-            /// decision, and rolling it back would undo a newer target. An absent target is written fresh.
+            /// Empty when the committed target names another version: someone moved it since the decision, and rolling it back would undo a
+            /// newer target. Empty too when no target is committed: a slice without one is not deployed, so there is nothing to roll back.
             private Option<KVCommand.LeaderTransaction<AetherKey, AetherValue>> fencedRollback(LeaderValue leader,
                                                                                                ArtifactBase artifactBase,
                                                                                                RollbackDecision decision,
                                                                                                Option<AetherValue> configWitness,
                                                                                                long now) {
-                var target = currentTarget(artifactBase);
-                var movedOn = target.filter(current -> !current.currentVersion()
-                                                               .equals(decision.failedVersion()))
-                                    .isPresent();
-
-                return movedOn
-                       ? Option.none()
-                       : Option.some(rollbackTransaction(leader, artifactBase, target, decision, configWitness, now));
+                return currentTarget(artifactBase).filter(current -> current.currentVersion()
+                                                                            .equals(decision.failedVersion()))
+                                    .map(current -> rollbackTransaction(leader,
+                                                                        artifactBase,
+                                                                        current,
+                                                                        decision,
+                                                                        configWitness,
+                                                                        now));
             }
 
             private Option<SliceTargetValue> currentTarget(ArtifactBase artifactBase) {
@@ -974,7 +973,7 @@ public interface RollbackManager {
 
             private KVCommand.LeaderTransaction<AetherKey, AetherValue> rollbackTransaction(LeaderValue leader,
                                                                                             ArtifactBase artifactBase,
-                                                                                            Option<SliceTargetValue> target,
+                                                                                            SliceTargetValue target,
                                                                                             RollbackDecision decision,
                                                                                             Option<AetherValue> configWitness,
                                                                                             long now) {
@@ -986,18 +985,15 @@ public interface RollbackManager {
                                                        decision.targetVersion(),
                                                        now);
                 var recordKey = PreviousVersionKey.previousVersionKey(artifactBase);
-                var targetKey = SliceTargetKey.sliceTargetKey(artifactBase);
                 var recordMutation = new KVCommand.Mutation<AetherKey, AetherValue>(recordKey,
                                                                                     recordBefore.map(AetherValue.class::cast),
                                                                                     Option.<AetherValue> some(record));
-                var rolledBackTarget = target.map(current -> current.withVersion(decision.targetVersion()))
-                                             .or(() -> SliceTargetValue.sliceTargetValue(decision.targetVersion(),
-                                                                                         SliceSpec.MIN_INSTANCES));
-                var targetMutation = new KVCommand.Mutation<AetherKey, AetherValue>(targetKey,
-                                                                                    target.map(AetherValue.class::cast),
-                                                                                    Option.<AetherValue> some(rolledBackTarget));
                 var configGuard = new KVCommand.ReadWitness<AetherKey>(ClusterConfigKey.CURRENT,
                                                                        configWitness.map(Object.class::cast));
+                var targetKey = SliceTargetKey.sliceTargetKey(artifactBase);
+                var targetMutation = new KVCommand.Mutation<AetherKey, AetherValue>(targetKey,
+                                                                                    Option.<AetherValue> some(target),
+                                                                                    Option.<AetherValue> some(target.withVersion(decision.targetVersion())));
 
                 return new KVCommand.LeaderTransaction<AetherKey, AetherValue>(targetKey,
                                                                                UUID.randomUUID().toString(),

@@ -15,6 +15,7 @@ import org.pragmatica.aether.metrics.ClusterSyncCollector;
 import org.pragmatica.aether.metrics.NodeReportedState;
 import org.pragmatica.aether.node.assembly.RouteJudgingPort;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -79,6 +80,7 @@ import org.pragmatica.utility.warning.OperatorWarningSink;
 /// naming the slice and counts; `force` overrides and is then never silent (an operator warning); concurrent admissions
 /// are serialised so two requests cannot both pass against one pending-drains snapshot.
 class NodeLifecycleRoutesSliceFloorTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final Version V1 = Version.version("1.0.0").unwrap();
     private static final String SLICE_A = "org.example:a:1.0.0";
     private static final String SLICE_B = "org.example:b:1.0.0";
@@ -216,7 +218,7 @@ class NodeLifecycleRoutesSliceFloorTest {
         var artifact = ArtifactBase.artifactBase("org.example:" + name).unwrap().withVersion(V1);
 
         apply(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(artifact.base()),
-                                  SliceTargetValue.sliceTargetValue(V1, instances, minAvailable, Option.none())));
+                                  SliceTargetValue.sliceTargetValue(V1, instances, minAvailable, TARGET_OWNER)));
 
         return artifact;
     }

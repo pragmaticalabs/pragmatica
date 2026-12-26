@@ -4,6 +4,7 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.List;
 import java.util.Set;
 
 import org.pragmatica.aether.artifact.Artifact;
@@ -65,7 +66,7 @@ public sealed interface Indexer {
     static ClusterModel indexPut(ClusterModel m, Ctx ctx, AetherKey key, AetherValue value) {
         return switch (key) {
             case AppBlueprintKey k -> value instanceof AppBlueprintValue v
-                                      ? indexBlueprint(m, k.blueprintId(), v)
+                                      ? Blueprints.admit(m, k.blueprintId(), v)
                                       : m;
             case SliceTargetKey k -> value instanceof SliceTargetValue v
                                      ? indexTarget(m, k, v)
@@ -191,14 +192,36 @@ public sealed interface Indexer {
 
     // -- blueprints, targets, routings -----------------------------------------------------------------------------
     static ClusterModel indexBlueprint(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        return indexClaimed(m,
+                            id,
+                            value,
+                            value.blueprint().loadOrder());
+    }
+
+    /// The stored version of a refused blueprint ([Blueprints#isRefused]): it claims only the slices whose committed target names it.
+    static ClusterModel indexRefused(ClusterModel m, BlueprintId id, AppBlueprintValue value) {
+        return indexClaimed(m,
+                            id,
+                            value,
+                            value.blueprint()
+                                 .loadOrder()
+                                 .stream()
+                                 .filter(slice -> Blueprints.ownsTarget(m,
+                                                                        id,
+                                                                        slice.artifact().base()))
+                                 .toList());
+    }
+
+    private static ClusterModel indexClaimed(ClusterModel m,
+                                             BlueprintId id,
+                                             AppBlueprintValue value,
+                                             List<ResolvedSlice> claimed) {
         removeBlueprint(m, id);
         m.blueprints = m.blueprints.put(id, value);
-        value.blueprint().loadOrder().forEach(slice -> indexSlice(m, id, slice));
+        claimed.forEach(slice -> indexSlice(m, id, slice));
         if (!value.registerOnly()) {
-            value.blueprint()
-                 .loadOrder()
-                 .forEach(slice -> m.ownerByBase = m.ownerByBase.put(slice.artifact().base(),
-                                                                     id));
+            claimed.forEach(slice -> m.ownerByBase = m.ownerByBase.put(slice.artifact().base(),
+                                                                       id));
         }
 
         return m;
@@ -233,6 +256,7 @@ public sealed interface Indexer {
         return m;
     }
 
+    /// The dependencies belong to the artifact, so they stay while another blueprint declares it.
     private static ClusterModel unindexSlice(ClusterModel m, BlueprintId id, ResolvedSlice slice) {
         var artifact = slice.artifact();
 
@@ -240,8 +264,10 @@ public sealed interface Indexer {
         m.ownerByBase.get(artifact.base())
                      .filter(id::equals)
                      .onPresent(_ -> m.ownerByBase = m.ownerByBase.remove(artifact.base()));
-        m.dependencies = m.dependencies.remove(artifact);
-        slice.dependencies().forEach(dependency -> m.dependents = Idx.remove(m.dependents, dependency, artifact));
+        if (!m.blueprintsByArtifact.containsKey(artifact)) {
+            m.dependencies = m.dependencies.remove(artifact);
+            slice.dependencies().forEach(dependency -> m.dependents = Idx.remove(m.dependents, dependency, artifact));
+        }
 
         return m;
     }

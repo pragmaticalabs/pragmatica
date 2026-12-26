@@ -1947,9 +1947,10 @@ class AppHttpServerAdapter implements AppHttpServer {
     }
 
     /// #1659 (v1670): the LONGEST matching remote prefix wins, the rule the hosting node applies to its local routes
-    /// (`HttpRoutePublisher.findLocalRoute`, #884). The forwarded request is served by that longest route and is not
-    /// re-authorized there, so authorizing it here by a shorter, broader route -- which `findFirst` over the
-    /// ascending registry picked -- let a PUBLIC parent admit requests its protected child would refuse.
+    /// (`HttpRoutePublisher.findLocalRoute`, #884). The forwarded request is served by that longest route, so judging it
+    /// here by a shorter, broader route -- which `findFirst` over the ascending registry picked -- let a PUBLIC parent
+    /// admit requests its protected child would refuse. The host re-authorizes the request but does not re-check its
+    /// ingest limits: the ones this route reports are the only ones applied (#4771).
     private Option<HttpRouteRegistry.RouteInfo> findMatchingRemoteRoute(List<HttpRouteRegistry.RouteInfo> remoteRoutes,
                                                                         String method,
                                                                         String normalizedPath) {

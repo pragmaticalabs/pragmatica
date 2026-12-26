@@ -29,6 +29,7 @@ import org.pragmatica.aether.metrics.ClusterSyncCollector.MetricsSnapshot;
 import org.pragmatica.aether.metrics.ClusterSyncPongSignalFan;
 import org.pragmatica.aether.metrics.invocation.InvocationMetricsCollector;
 import org.pragmatica.aether.slice.MethodName;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -54,6 +55,7 @@ import org.pragmatica.statemachine.Fsm;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -61,7 +63,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// Leader-side per-artifact attribution (#422/#423). Drives real per-artifact metric windows from
 /// ingested community snapshots and asserts a load spike scoped to ONE artifact scales only that
 /// artifact — the idle artifact never receives a SliceTarget write.
+@ExtendWith(FencedTargetWrites.RefusedWrites.class)
 class ControlLoopContextAttributionTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("leader").unwrap();
     private static final NodeId WORKER = NodeId.nodeId("worker-1").unwrap();
     private static final Artifact HOT = Artifact.artifact("org.test:hot:1.0.0").unwrap();
@@ -301,7 +305,7 @@ class ControlLoopContextAttributionTest {
     /// them — the autoscaler's registration map holds the observed durable record, not a projection
     /// of it (#698, #936, #937).
     private static AetherValue.SliceTargetValue target(Artifact artifact, int instances, int minInstances) {
-        return AetherValue.SliceTargetValue.sliceTargetValue(artifact.version(), instances, minInstances);
+        return AetherValue.SliceTargetValue.sliceTargetValue(artifact.version(), instances, minInstances, TARGET_OWNER);
     }
 
     private static AetherValue.SliceTargetValue boundedTarget(Artifact artifact,
@@ -311,7 +315,7 @@ class ControlLoopContextAttributionTest {
         return AetherValue.SliceTargetValue.sliceTargetValue(artifact.version(),
                                                              instances,
                                                              minInstances,
-                                                             Option.none(),
+                                                             TARGET_OWNER,
                                                              Option.some(maxInstances),
                                                              Option.none(),
                                                              Option.none());
@@ -369,7 +373,7 @@ class ControlLoopContextAttributionTest {
                                              new StubMetricsCollector(),
                                              Option.none(),
                                              cluster,
-                                             FencedTargetWrites.fencedStore(SELF),
+                                             FencedTargetWrites.fencedStore(SELF, TARGET_OWNER),
                                              TimeSpan.timeSpan(5_000).millis(),
                                              config,
                                              sink);

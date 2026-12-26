@@ -236,6 +236,31 @@ public sealed interface EnvironmentError extends Cause {
         }
     }
 
+    /// #4548 — a provider setting is present and cannot be read. The value is never part of the failure: it may be a secret
+    /// pasted under the wrong key.
+    record SettingUnreadable(String setting, String expected) implements EnvironmentError {
+        public static SettingUnreadable settingUnreadable(String setting, String expected) {
+            return new SettingUnreadable(setting, expected);
+        }
+
+        @Override
+        public String message() {
+            return "Cloud setting " + setting + " cannot be read: expected " + expected + " (the value is not shown)";
+        }
+    }
+
+    /// #4548 — settings that only work together are partly set.
+    record SettingsIncomplete(String section, java.util.List<String> missing) implements EnvironmentError {
+        public static SettingsIncomplete settingsIncomplete(String section, java.util.List<String> missing) {
+            return new SettingsIncomplete(section, java.util.List.copyOf(missing));
+        }
+
+        @Override
+        public String message() {
+            return "Cloud settings in [" + section + "] are only partly set, missing: " + String.join(", ", missing);
+        }
+    }
+
     /// #298 — the operator-set fleet cap refused a provision. Raised at the single provisioning
     /// chokepoint ([NodeLifecycleManager#provisionNode]) BEFORE any provider call, so a runaway
     /// reconciler or a bad config cannot mint an unbounded fleet.

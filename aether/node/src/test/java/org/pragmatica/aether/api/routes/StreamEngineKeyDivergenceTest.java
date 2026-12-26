@@ -80,7 +80,7 @@ class StreamEngineKeyDivergenceTest {
                                            new SliceTargetValue(artifact.version(),
                                                                 1,
                                                                 1,
-                                                                Option.some(blueprintId),
+                                                                blueprintId,
                                                                 "CORE_ONLY",
                                                                 0L)));
         applyToKvStore(new KVCommand.Put<>(BlueprintStreamBindingsKey.blueprintStreamBindingsKey(blueprintId),
@@ -94,7 +94,7 @@ class StreamEngineKeyDivergenceTest {
                                            new SliceTargetValue(artifact.version(),
                                                                 1,
                                                                 1,
-                                                                Option.some(BlueprintId.blueprintId(artifact)),
+                                                                BlueprintId.blueprintId(artifact),
                                                                 "CORE_ONLY",
                                                                 0L)));
     }

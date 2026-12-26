@@ -11,6 +11,10 @@ org.pragmatica.aether.http.SpacerPositionSliceRoutes$IdThenEdit
 org.pragmatica.aether.http.SpacerPositionSliceRoutes$EditThenId
 org.pragmatica.aether.http.SpacerPositionSliceRoutes$Both
 org.pragmatica.aether.http.SpacerPositionPolicySliceRoutes$Mixed
+org.pragmatica.aether.http.SpacerPositionLimitSliceRoutes$StrictFirst
+org.pragmatica.aether.http.SpacerPositionLimitSliceRoutes$StrictLast
+org.pragmatica.aether.http.SpacerPositionLimitSliceRoutes$Swapped
+org.pragmatica.aether.http.SpacerPositionLimitSliceRoutes$CollectionAndItem
 org.pragmatica.aether.http.WireMapperSliceRoutes
 org.pragmatica.aether.http.UploadIngestSliceRoutes
 org.pragmatica.aether.http.StubRouteSliceRoutes

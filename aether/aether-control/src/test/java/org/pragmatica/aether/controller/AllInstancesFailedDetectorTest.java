@@ -19,6 +19,7 @@ import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailed;
 import org.pragmatica.aether.invoke.SliceFailureEvent.AllInstancesFailureEnded;
 import org.pragmatica.aether.invoke.SliceFailureEvent.Ending;
 import org.pragmatica.aether.metrics.ExecutionOutcomeKeys;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
@@ -35,6 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /// #1573: the leader-side verdict over per-window DELTAS of the cumulative pong counters.
 class AllInstancesFailedDetectorTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final Artifact V2 = Artifact.artifact("org.test:my-slice:2.0.0").unwrap();
     private static final Artifact V1 = Artifact.artifact("org.test:my-slice:1.0.0").unwrap();
     private static final NodeId A = NodeId.nodeId("node-a").unwrap();
@@ -355,7 +357,7 @@ class AllInstancesFailedDetectorTest {
     private void putTarget() {
         detector.onSliceTargetPut(new KVStoreNotification.ValuePut<>(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(V2.base()),
                                                                                          SliceTargetValue.sliceTargetValue(V2.version(),
-                                                                                                                           2)),
+                                                                                                                           2, TARGET_OWNER)),
                                                                      Option.empty()));
     }
 
