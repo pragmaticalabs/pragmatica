@@ -37,6 +37,7 @@ import org.pragmatica.serialization.SliceCodec;
 
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.testing.Pause.pause;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /// The two silent-node test hooks of the transport, against real QUIC links between two nodes that redial each other (#4798).
@@ -72,7 +74,7 @@ class QuicClusterNetworkSeverTest {
     private static final TimeSpan EVICTION_BOUND = TimeSpan.timeSpan(60).seconds();
     private static final TimeSpan RETURN_BOUND = TimeSpan.timeSpan(120).seconds();
     private static final TimeSpan STAYS_DOWN = TimeSpan.timeSpan(20).seconds();
-    private static final TimeSpan DIAL_SILENT = TimeSpan.timeSpan(3).seconds();
+    private static final Duration DIAL_SILENT = Duration.ofSeconds(3);
 
     private SliceCodec codec;
     private QuicSslContext serverSsl;
@@ -130,7 +132,7 @@ class QuicClusterNetworkSeverTest {
         (cutTheDialer ? dialer : acceptor).sever(true);
         var dial = dialer.clientForTests().connect(HIGHER, target, 1L);
 
-        LockSupport.parkNanos(DIAL_SILENT.nanos());
+        pause(DIAL_SILENT);
         assertThat(dial.isResolved()).as("the dial is neither answered nor refused").isFalse();
         assertThat(linked(acceptor, LOWER)).as("no Hello reached the acceptor").isFalse();
     }
