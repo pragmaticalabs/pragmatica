@@ -158,7 +158,7 @@ final class NodeLayerModel {
         # --- live, [timeouts.*]: the keys some main consumer reads ---
         timeouts.invocation|{timeout,invoker_timeout}|LIVE|TIME_SPAN|
         timeouts.invocation|max_retries|LIVE|INT|
-        timeouts.forwarding|{retry_delay,app_timeout,management_timeout,request_budget,management_request_budget}|LIVE|TIME_SPAN|
+        timeouts.forwarding|{retry_delay,app_timeout,management_timeout,request_budget,management_request_budget,stored_upload_timeout}|LIVE|TIME_SPAN|
         timeouts.forwarding|max_retries|LIVE|INT|
         timeouts.deployment|{loading,activating,deactivating,unloading,activation_chain,transition_retry_delay}|LIVE|TIME_SPAN|
         timeouts.deployment|{reconciliation_interval,apply_deadline,apply_schema_pause_max}|LIVE|TIME_SPAN|

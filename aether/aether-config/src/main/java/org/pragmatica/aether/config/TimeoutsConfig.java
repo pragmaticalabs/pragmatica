@@ -84,19 +84,29 @@ public record TimeoutsConfig(InvocationTimeouts invocation,
     /// constants is what the budget removes: 02w measured 5s hops × 30s entity forwards × harness
     /// sweeps burning minutes per operation against a 30s client. Defaults sized under the
     /// integration harness's 30s curl cap (owner ruling 2026-08-24: 10s app / 10s management).
+    ///
+    /// `storedUploadTimeout` (#4766) replaces both `appTimeout` and `requestBudget` for a forwarded request whose body this
+    /// node has already stored: the receiver's time covers reading that body. Its default and its most is
+    /// [#MAX_STORED_UPLOAD_TIMEOUT].
     public record ForwardingTimeouts(TimeSpan retryDelay,
                                      int maxRetries,
                                      TimeSpan appTimeout,
                                      TimeSpan managementTimeout,
                                      TimeSpan requestBudget,
-                                     TimeSpan managementRequestBudget) {
+                                     TimeSpan managementRequestBudget,
+                                     TimeSpan storedUploadTimeout) {
+        /// The HTTP server's own response timeout, which answers a request 504 whether it is served locally or forwarded: a
+        /// longer forward wait would have no effect. A test in `aether/node` holds the two equal.
+        public static final TimeSpan MAX_STORED_UPLOAD_TIMEOUT = timeSpan(60).seconds();
+
         public static ForwardingTimeouts forwardingTimeouts() {
             return new ForwardingTimeouts(timeSpan(200).millis(),
                                           3,
                                           timeSpan(5).seconds(),
                                           timeSpan(5).seconds(),
                                           timeSpan(10).seconds(),
-                                          timeSpan(10).seconds());
+                                          timeSpan(10).seconds(),
+                                          MAX_STORED_UPLOAD_TIMEOUT);
         }
     }
 

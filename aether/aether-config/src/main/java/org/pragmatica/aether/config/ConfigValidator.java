@@ -62,6 +62,7 @@ public final class ConfigValidator {
     /// two orders of magnitude below the 5-minute production default, not derived from a measured
     /// worst-case pass duration.
     private static final TimeSpan MIN_STORAGE_MAINTENANCE_INTERVAL = timeSpan(1).seconds();
+    private static final TimeSpan MIN_STORED_UPLOAD_TIMEOUT = timeSpan(1).seconds();
     /// `[streaming] seal_merge_bytes` upper bound (know 73fd8d9759: below 2 GiB). [guess: 256 MiB, 64 times the default]
     private static final long MAX_SEAL_MERGE_BYTES = 256L * 1024 * 1024;
     /// `[streaming] seal_run_age` upper bound, far below the overflow of the age timer's deadline. [guess: one day]
@@ -98,6 +99,8 @@ public final class ConfigValidator {
                                  errors);
         applyDeadlineErrors(config.timeouts().deployment(),
                             errors);
+        storedUploadTimeoutErrors(config.timeouts().forwarding(),
+                                  errors);
         streamingErrors(config.streaming(), errors);
         promotionEscapeErrors(config.streaming(),
                               config.timeouts().swim().suspectTimeout(),
@@ -197,6 +200,19 @@ public final class ConfigValidator {
     /// floored. A negative duration never reaches here (the parser refuses it), so the schema pause cap, which may be zero, needs no check.
     private static void applyDeadlineErrors(TimeoutsConfig.DeploymentTimeouts deployment, List<String> errors) {
         positiveTimeSpanError(deployment.applyDeadline(), "timeouts.deployment.apply_deadline", errors);
+    }
+
+    /// #4766: below a second hardly a forward of a stored upload could be answered (under 200 ms none is even sent), and
+    /// above the HTTP server's response timeout the value would never be reached.
+    private static void storedUploadTimeoutErrors(TimeoutsConfig.ForwardingTimeouts forwarding, List<String> errors) {
+        var timeout = forwarding.storedUploadTimeout();
+        var most = TimeoutsConfig.ForwardingTimeouts.MAX_STORED_UPLOAD_TIMEOUT;
+
+        if (timeout.compareTo(MIN_STORED_UPLOAD_TIMEOUT) < 0 || timeout.compareTo(most) > 0) {
+            errors.add("[timeouts.forwarding] stored_upload_timeout must be between " + MIN_STORED_UPLOAD_TIMEOUT.millis()
+                      + "ms and " + most.millis() + "ms, the time after which the HTTP server answers 504 itself. Got: "
+                      + timeout.millis() + "ms");
+        }
     }
 
     /// #250 review: `StorageMaintenanceDriver` schedules `demote()`+`collectGarbage()` on this interval

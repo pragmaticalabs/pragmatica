@@ -520,13 +520,15 @@ class AppHttpServerAdapter implements AppHttpServer {
                                                                                                                            ser,
                                                                                                                            des,
                                                                                                                            forwardingTimeouts.appTimeout(),
+                                                                                                                           forwardingTimeouts.storedUploadTimeout(),
                                                                                                                            forwardingTimeouts.retryDelay()
                                                                                                                                              .millis(),
                                                                                                                            forwardingTimeouts.maxRetries(),
                                                                                                                            java.util.Set::of,
                                                                                                                            resolver,
                                                                                                                            HttpForwarder.NO_LEADER_RESOLVER,
-                                                                                                                           accessibilityFilter))));
+                                                                                                                           accessibilityFilter,
+                                                                                                                           HttpForwarder.NO_PARTITION_OWNER_RESOLVER))));
     }
 
     @Override

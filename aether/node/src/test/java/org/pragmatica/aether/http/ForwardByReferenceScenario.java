@@ -89,6 +89,8 @@ final class ForwardByReferenceScenario {
     private static final long GIB = 1024L * 1024 * 1024;
     private static final long ANSWER_WINDOW_MILLIS = 1500;
     private static final TimeSpan WAIT = TimeSpan.timeSpan(60).seconds();
+    /// The receiver reads up to 1 GiB before it answers, so the bound is set here and not left to the default (#4766).
+    private static final ForwardingTimeouts READS_A_GIB = withStoredUploadTimeout(TimeSpan.timeSpan(60).seconds());
 
     private ForwardByReferenceScenario() {}
 
@@ -187,12 +189,19 @@ final class ForwardByReferenceScenario {
         var slice = new HashingSlice(storage);
         var upload = UploadConfig.DEFAULT.withStreamingIngest(true).withMaxSizeCeiling(8 * GIB);
         var registryA = HttpRouteRegistry.httpRouteRegistry();
-        var a = server(NODE_A, registryA, toB, codec, upload, new IngestGateRoutes(slice, SecurityPolicy.publicRoute()));
+        var a = server(NODE_A,
+                       registryA,
+                       toB,
+                       codec,
+                       upload,
+                       READS_A_GIB,
+                       new IngestGateRoutes(slice, SecurityPolicy.publicRoute()));
         var b = server(NODE_B,
                        HttpRouteRegistry.httpRouteRegistry(),
                        toA,
                        codec,
                        upload,
+                       READS_A_GIB,
                        new IngestGateRoutes(slice,
                                             SecurityPolicy.publicRoute(),
                                             Map.of("/remote/", UploadSpec.uploadSpec(true, 4 * GIB, 0))));
@@ -369,14 +378,27 @@ final class ForwardByReferenceScenario {
                                    .await(WAIT));
     }
 
+    private static ForwardingTimeouts withStoredUploadTimeout(TimeSpan timeout) {
+        var defaults = ForwardingTimeouts.forwardingTimeouts();
+
+        return new ForwardingTimeouts(defaults.retryDelay(),
+                                      defaults.maxRetries(),
+                                      defaults.appTimeout(),
+                                      defaults.managementTimeout(),
+                                      defaults.requestBudget(),
+                                      defaults.managementRequestBudget(),
+                                      timeout);
+    }
+
     static AppHttpServer server(NodeId self,
                                 HttpRouteRegistry registry,
                                 ClusterNetwork network,
                                 SliceCodec codec,
                                 UploadConfig upload,
+                                ForwardingTimeouts timeouts,
                                 IngestGateRoutes routes) {
         return AppHttpServer.appHttpServer(AppHttpConfig.insecureAppHttpConfig(0).withUpload(upload),
-                                           ForwardingTimeouts.forwardingTimeouts(),
+                                           timeouts,
                                            self,
                                            registry,
                                            Option.some(routes),

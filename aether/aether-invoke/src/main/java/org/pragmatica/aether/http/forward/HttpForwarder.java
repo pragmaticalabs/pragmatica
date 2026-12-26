@@ -342,6 +342,38 @@ public interface HttpForwarder {
                                        Supplier<Option<NodeId>> leaderResolver,
                                        AccessibilityFilter accessibilityFilter,
                                        PartitionOwnerResolver partitionOwnerResolver) {
+        return httpForwarder(selfNodeId,
+                             routeRegistry,
+                             clusterNetwork,
+                             serializer,
+                             deserializer,
+                             forwardTimeout,
+                             forwardTimeout,
+                             retryDelayMs,
+                             maxForwardRetries,
+                             coreNodeSupplier,
+                             taskGroupOwnerResolver,
+                             leaderResolver,
+                             accessibilityFilter,
+                             partitionOwnerResolver);
+    }
+
+    /// `storedUploadTimeout` bounds the forward of a request whose body this node has already stored, both each hop and
+    /// the whole hunt, in place of `forwardTimeout` and the ambient request budget (#4766).
+    static HttpForwarder httpForwarder(NodeId selfNodeId,
+                                       HttpRouteRegistry routeRegistry,
+                                       ClusterNetwork clusterNetwork,
+                                       Serializer serializer,
+                                       Deserializer deserializer,
+                                       TimeSpan forwardTimeout,
+                                       TimeSpan storedUploadTimeout,
+                                       long retryDelayMs,
+                                       int maxForwardRetries,
+                                       Supplier<Set<NodeId>> coreNodeSupplier,
+                                       Fn1<Result<NodeId>, TaskGroup> taskGroupOwnerResolver,
+                                       Supplier<Option<NodeId>> leaderResolver,
+                                       AccessibilityFilter accessibilityFilter,
+                                       PartitionOwnerResolver partitionOwnerResolver) {
         @SuppressWarnings({"JBCT-RET-01", "JBCT-RET-03"})
         record httpForwarder(NodeId selfNodeId,
                              HttpRouteRegistry routeRegistry,
@@ -349,6 +381,7 @@ public interface HttpForwarder {
                              Serializer serializer,
                              Deserializer deserializer,
                              TimeSpan forwardTimeout,
+                             TimeSpan storedUploadTimeout,
                              long retryDelayMs,
                              int maxForwardRetries,
                              Map<String, PendingForward> pendingForwards,
@@ -1479,6 +1512,7 @@ public interface HttpForwarder {
                                  serializer,
                                  deserializer,
                                  forwardTimeout,
+                                 storedUploadTimeout,
                                  retryDelayMs,
                                  maxForwardRetries,
                                  new ConcurrentHashMap<>(),

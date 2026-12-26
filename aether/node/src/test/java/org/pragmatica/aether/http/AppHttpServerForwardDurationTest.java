@@ -12,12 +12,14 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.config.TimeoutsConfig.ForwardingTimeouts;
 import org.pragmatica.aether.config.UploadConfig;
 import org.pragmatica.aether.http.ForwardByReferenceScenario.Link;
 import org.pragmatica.aether.http.adapter.RouteDecorator;
@@ -35,8 +37,10 @@ import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.http.routing.SliceVersionRegistry;
 import org.pragmatica.http.routing.UploadSpec;
 import org.pragmatica.http.routing.VersioningMetricsSink;
+import org.pragmatica.http.server.HttpServerConfig;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.serialization.FrameworkCodecs;
 import org.pragmatica.storage.LocalDiskTier;
@@ -79,12 +83,14 @@ class AppHttpServerForwardDurationTest {
                                               toB,
                                               codec,
                                               upload,
+                                              ForwardingTimeouts.forwardingTimeouts(),
                                               new IngestGateRoutes(slice, SecurityPolicy.publicRoute()));
         b = ForwardByReferenceScenario.server(NODE_B,
                                               HttpRouteRegistry.httpRouteRegistry(),
                                               toA,
                                               codec,
                                               upload,
+                                              ForwardingTimeouts.forwardingTimeouts(),
                                               new IngestGateRoutes(slice, SecurityPolicy.publicRoute(), served));
         toB.peer.set(b);
         toA.peer.set(a);
@@ -103,6 +109,7 @@ class AppHttpServerForwardDurationTest {
         assertThat(statusOf(post(a, "/plain/0"))).isEqualTo(200);
         slice.calls.set(0);
         slice.storedCalls.set(0);
+        slice.storedCall = Promise.promise();
     }
 
     @AfterEach
@@ -122,6 +129,27 @@ class AppHttpServerForwardDurationTest {
         assertThat(statusOf(forwarded)).isEqualTo(200);
         assertThat(slice.calls).hasValue(2);
         assertThat(slice.storedCalls).hasValue(2);
+    }
+
+    /// The longer bound must not keep the client on a receiver that has left.
+    @Test
+    void storedUpload_whoseReceiverLeaves_isAnswered503AtOnce() {
+        var pending = post(a, "/remote/8000");
+
+        slice.storedCall.await(WAIT).unwrap();
+        var leftAt = System.nanoTime();
+
+        a.httpForwarder().unwrap().onNodeDeparture(NODE_B);
+        assertThat(statusOf(pending)).isEqualTo(503);
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - leftAt)).as("well before any forward timeout").isLessThan(2_000);
+        assertThat(slice.calls).hasValue(1);
+    }
+
+    /// The default is the local path's limit, and a longer value is refused because this timeout would end the wait first.
+    @Test
+    void storedUploadTimeout_mostAndDefault_areTheHttpServersResponseTimeout() {
+        assertThat(ForwardingTimeouts.MAX_STORED_UPLOAD_TIMEOUT).isEqualTo(HttpServerConfig.DEFAULT_RESPONSE_TIMEOUT);
+        assertThat(ForwardingTimeouts.forwardingTimeouts().storedUploadTimeout()).isEqualTo(HttpServerConfig.DEFAULT_RESPONSE_TIMEOUT);
     }
 
     private static RouteEntry route(String prefix, boolean stored) {
@@ -157,11 +185,14 @@ class AppHttpServerForwardDurationTest {
     private static final class SlowSlice implements SliceRouter {
         final AtomicInteger calls = new AtomicInteger();
         final AtomicInteger storedCalls = new AtomicInteger();
+        /// Resolved by the first stored upload that arrives.
+        volatile Promise<Unit> storedCall = Promise.promise();
 
         @Override
         public Promise<HttpResponseData> handle(HttpRequestContext request) {
             calls.incrementAndGet();
-            request.upload().onPresent(_ -> storedCalls.incrementAndGet());
+            request.upload().onPresent(_ -> storedCalls.incrementAndGet())
+                            .onPresent(_ -> storedCall.succeed(Unit.unit()));
             var delay = Long.parseLong(request.path().substring(request.path().lastIndexOf('/') + 1));
 
             return Promise.promise(timeSpan(delay).millis(),
