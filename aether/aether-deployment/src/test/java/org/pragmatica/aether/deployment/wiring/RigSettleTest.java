@@ -28,12 +28,12 @@ class RigSettleTest {
             rig.interpreter.deliver(new NodeFsmInput.ConfigChanged("ahead"));
             rig.awaitThat(() -> rig.countOf("ConfigChanged") == stepped + 1);
             var settling = Thread.ofVirtual().start(rig::settle);
-            rig.awaitThat(() -> rig.interpreter.mailboxDepth() == 1);
-            rig.interpreter.deliver(new NodeFsmInput.ConfigChanged("behind"));
 
             rig.gate = second;
             first.countDown();
             rig.awaitThat(() -> rig.countOf("ConfigChanged") == stepped + 2);
+            // the barrier is inside its step, so this input can only land behind it
+            rig.interpreter.deliver(new NodeFsmInput.ConfigChanged("behind"));
             rig.gate = third;
             second.countDown();
             rig.awaitThat(() -> rig.countOf("ConfigChanged") == stepped + 3);
