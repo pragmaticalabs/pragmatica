@@ -37,6 +37,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.ClusterConfigValue;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
+import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NetworkMessage;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -1152,6 +1153,71 @@ class ClusterTopologyManagerWorkerReconcileTest {
         assertThat(lifecycleManager.provisionedNodeIds()).isEmpty();
         awaitWarnings(1);
         assertWarningsStay("stored-cluster-config-unreadable");
+    }
+
+    /// #4398: the topology manager and the community placement read the same stored text and share one reader, so the operator is told once
+    /// per text, not once per component, and once when a readable one follows.
+    @Test
+    void reconcile_storedConfigStopsParsing_topologyAndPlacementTogetherWarnOncePerText() {
+        var placementStore = placementStore();
+        var placement = placementReconciler(placementStore);
+        placement.operatorWarnings(this::addWarning);
+        ctm.installCommunityPlacement(placement);
+        commitText(placementStore, 1L, communityToml(1));
+        ctm.activate();
+        ctm.reconcileWorkerTopology();
+        assertThat(warnings).as("a readable text warns nobody").isEmpty();
+
+        commitText(placementStore, 2L, BROKEN_TOML);
+        ctm.reconcileWorkerTopology();
+        ctm.reconcileWorkerTopology();
+        placement.reconcile().await().unwrap();
+
+        awaitWarnings(1);
+        assertWarningsStay("stored-cluster-config-unreadable");
+
+        commitText(placementStore, 3L, communityToml(1));
+        placement.reconcile().await().unwrap();
+        ctm.reconcileWorkerTopology();
+
+        awaitWarnings(2);
+        assertWarningsStay("stored-cluster-config-unreadable", "stored-cluster-config-readable");
+    }
+
+    private void commitText(KVStore<AetherKey, AetherValue> placementStore, long version, String toml) {
+        var value = new ClusterConfigValue(Option.some(toml), CLUSTER, "1.0.0", List.of(entry("pool", "core", 3)), 3, 9, "test", version, 0L);
+
+        configRef.set(Option.some(value));
+        placementStore.process(placementStore.createBatch(List.of(new KVCommand.Put<>(AetherKey.ClusterConfigKey.CURRENT, value))));
+    }
+
+    /// The production reconciler. It has no leader record in its store, so a readable configuration starts no operation either.
+    private static CommunityPlacementReconciler placementReconciler(KVStore<AetherKey, AetherValue> placementStore) {
+        var actuator = (CommunityPlacementReconciler.Actuator) java.lang.reflect.Proxy.newProxyInstance(CommunityPlacementReconciler.Actuator.class.getClassLoader(),
+                                                                                                        new Class<?>[]{CommunityPlacementReconciler.Actuator.class},
+                                                                                                        (_, method, _) -> { throw new UnsupportedOperationException(method.getName()); });
+
+        return CommunityPlacementReconciler.communityPlacementReconciler(SELF,
+                                                                         placementStore,
+                                                                         commands -> Promise.success(placementStore.process(placementStore.createBatch(commands))),
+                                                                         () -> true,
+                                                                         _ -> true,
+                                                                         Set::of,
+                                                                         () -> 9,
+                                                                         actuator,
+                                                                         _ -> {},
+                                                                         (_, _) -> {},
+                                                                         timeSpan(1).seconds());
+    }
+
+    private static KVStore<AetherKey, AetherValue> placementStore() {
+        return new KVStore<>(MessageRouter.mutable(),
+                             new org.pragmatica.serialization.Serializer() {
+                                 @Override public <T> void write(io.netty.buffer.ByteBuf buffer, T value) {}
+                             },
+                             new org.pragmatica.serialization.Deserializer() {
+                                 @Override public <T> T read(io.netty.buffer.ByteBuf buffer) { return null; }
+                             });
     }
 
     /// The positive control of the test above: the same machines and the same entries with NO stored text are surplus, and are retired.

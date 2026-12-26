@@ -64,6 +64,12 @@ public interface CommunityPlacementReconciler {
         return Unit.unit();
     }
 
+    /// The reader of the stored cluster configuration this reconciler shares with the topology manager (#4398), so one unreadable text gives one
+    /// operator warning, whichever of the two reads it first. Late-wired, like [#holdAutonomy]; until it is wired the reconciler reads with its own.
+    default Unit readStoredConfigWith(StoredConfigReader reader) {
+        return Unit.unit();
+    }
+
     /// The subject the auto-heal hold of a community is asked and raised for; the disable record keys the community's `target_size` by it.
     static String holdSubject(String communityId) {
         return "community " + communityId;
@@ -230,7 +236,7 @@ public interface CommunityPlacementReconciler {
                                        new java.util.concurrent.ConcurrentHashMap<>(),
                                        new java.util.concurrent.atomic.AtomicReference<>(OperatorWarningSink.logOnly()),
                                        new java.util.concurrent.atomic.AtomicReference<>(_ -> false),
-                                       StoredConfigReader.storedConfigReader(StoredConfigReader.Wording.COMMUNITIES));
+                                       new java.util.concurrent.atomic.AtomicReference<>(StoredConfigReader.storedConfigReader()));
     }
 }
 
@@ -253,7 +259,7 @@ record PlacementReconciler(NodeId self,
                            java.util.concurrent.ConcurrentHashMap<String, Long> emptySince,
                            java.util.concurrent.atomic.AtomicReference<OperatorWarningSink> warnings,
                            java.util.concurrent.atomic.AtomicReference<Predicate<String>> autonomyHold,
-                           StoredConfigReader storedConfig) implements CommunityPlacementReconciler {
+                           java.util.concurrent.atomic.AtomicReference<StoredConfigReader> storedConfig) implements CommunityPlacementReconciler {
     private static final Logger LOG = LoggerFactory.getLogger(CommunityPlacementReconciler.class);
 
     @Override
@@ -283,6 +289,13 @@ record PlacementReconciler(NodeId self,
     @Override
     public Unit holdAutonomy(Predicate<String> held) {
         autonomyHold.set(held);
+
+        return Unit.unit();
+    }
+
+    @Override
+    public Unit readStoredConfigWith(StoredConfigReader reader) {
+        storedConfig.set(reader);
 
         return Unit.unit();
     }
@@ -327,7 +340,8 @@ record PlacementReconciler(NodeId self,
     // then stops; the failure is not lost, `storedConfig` told the operator. The last readable one is not used: a placement operation
     // provisions, and the source registry refuses the unreadable text itself.
     private Option<ClusterBootstrapConfig> configuration(Map<AetherKey, AetherValue> snapshot) {
-        return storedConfig.exact(Option.option(snapshot.get(AetherKey.ClusterConfigKey.CURRENT))
+        return storedConfig.get()
+                           .exact(Option.option(snapshot.get(AetherKey.ClusterConfigKey.CURRENT))
                                         .filter(AetherValue.ClusterConfigValue.class::isInstance)
                                         .map(AetherValue.ClusterConfigValue.class::cast),
                                   warnings.get())

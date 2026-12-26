@@ -214,6 +214,42 @@ class CommunityPlacementReconcilerTest {
         ready.add(OLD);
     }
 
+    /// #4398: a stored text that does not parse is not "no communities": the pass tells the operator once and begins no operation.
+    @Test
+    void reconcile_storedConfigDoesNotParse_warnsOnce_andBeginsNoOperation() {
+        var warned = new ArrayList<String>();
+        initialize();
+        seedConfigText("[cluster");
+        var reconciler = controller(9, 60_000);
+        reconciler.operatorWarnings(warning -> warned.add(warning.code().code()));
+
+        reconciler.reconcile().await().unwrap();
+        reconciler.reconcile().await().unwrap();
+
+        assertThat(warned).containsExactly("stored-cluster-config-unreadable");
+        assertThat(store.get(new AetherKey.CommunityPlacementOperationKey("stable")).isPresent()).isFalse();
+        assertThat(effects).isEmpty();
+    }
+
+    /// The positive control of the test above: the same cluster with the readable text begins the operation and warns nobody.
+    @Test
+    void reconcile_storedConfigParses_beginsTheOperation_andWarnsNobody() {
+        var warned = new ArrayList<String>();
+        initialize();
+        var reconciler = controller(9, 60_000);
+        reconciler.operatorWarnings(warning -> warned.add(warning.code().code()));
+
+        reconciler.reconcile().await().unwrap();
+
+        assertThat(warned).isEmpty();
+        assertThat(store.get(new AetherKey.CommunityPlacementOperationKey("stable")).isPresent()).isTrue();
+    }
+
+    private void seedConfigText(String toml) {
+        seed(new KVCommand.Put<>(AetherKey.ClusterConfigKey.CURRENT,
+                                 new AetherValue.ClusterConfigValue(Option.some(toml), "test", "1.0.0", List.of(), 3, 3, "forge", 2, 0)));
+    }
+
     @Test
     void stalePlacementsDoNotConsumeFleetCapacityWhenLedgerExists() {
         initialize();

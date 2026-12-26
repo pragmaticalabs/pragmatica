@@ -23,32 +23,17 @@ import org.slf4j.LoggerFactory;
 
 /// What a leader-side component acts on when the stored cluster configuration text cannot be read (#4398): the last readable configuration
 /// this leadership has seen, else nothing ([#inForce], the topology manager), or nothing at once ([#exact], the community placement). The
-/// operator is told once per unreadable text and component, and told when a readable one (or none) follows. Only a leader remembers and
+/// operator is told once per unreadable text, whichever component reads it first (both share one instance), and told when a readable one (or none) follows. Only a leader remembers and
 /// warns: a follower reads too rarely for its last readable text to be a recent one.
-record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
+record StoredConfigReader(AtomicReference<Memory> memory) {
     private static final Logger log = LoggerFactory.getLogger(StoredConfigReader.class);
+    private static final String SUBJECT = "cluster-config";
 
-    /// Which component reads, and what it tells the operator. The subject keeps the warnings of the two components apart.
-    enum Wording {
-        TOPOLOGY("cluster-config",
-                 "no machine is provisioned from it, and workers are kept to the last readable configuration",
-                 "no machine is provisioned from it, and no worker is retired or resized, because no readable configuration was seen",
-                 "provisioning, retirement and scaling follow it"),
-        COMMUNITIES("community-placement",
-                    "no community placement operation is started or advanced",
-                    "no community placement operation is started or advanced",
-                    "community placement follows it");
-        private final String subject;
-        private final String withLastReadable;
-        private final String withoutReadable;
-        private final String recovered;
-        Wording(String subject, String withLastReadable, String withoutReadable, String recovered) {
-            this.subject = subject;
-            this.withLastReadable = withLastReadable;
-            this.withoutReadable = withoutReadable;
-            this.recovered = recovered;
-        }
-    }
+    private static final String KEPT = "no machine is provisioned from it, no community placement operation starts or advances, and workers are kept to the last readable configuration";
+
+    private static final String NOTHING_READABLE = "no machine is provisioned from it, no community placement operation starts or advances, and no worker is retired or resized, because no readable configuration was seen";
+
+    private static final String RECOVERED = "provisioning, retirement, scaling and community placement follow it";
 
     /// `version` is the newest configuration version read, so a slow read of an older text changes nothing.
     record Memory(long version, Option<ClusterBootstrapConfig> lastReadable, Option<String> reported) {
@@ -71,8 +56,8 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
         }
     }
 
-    static StoredConfigReader storedConfigReader(Wording wording) {
-        return new StoredConfigReader(wording, new AtomicReference<>(Memory.EMPTY));
+    static StoredConfigReader storedConfigReader() {
+        return new StoredConfigReader(new AtomicReference<>(Memory.EMPTY));
     }
 
     /// The configuration to act on: none when no text is stored. A failure (the parse error) means the stored text cannot be read and this
@@ -133,9 +118,9 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
             OperatorWarnings.raise(log,
                                    sink,
                                    OperatorWarningCode.STORED_CLUSTER_CONFIG_READABLE,
-                                   wording.subject,
+                                   SUBJECT,
                                    "The stored cluster configuration can be read again: {}",
-                                   wording.recovered);
+                                   RECOVERED);
         }
 
         return recovered;
@@ -149,11 +134,9 @@ record StoredConfigReader(Wording wording, AtomicReference<Memory> memory) {
             OperatorWarnings.raise(log,
                                    sink,
                                    OperatorWarningCode.STORED_CLUSTER_CONFIG_UNREADABLE,
-                                   wording.subject,
+                                   SUBJECT,
                                    "The stored cluster configuration cannot be read: {}: {}",
-                                   before.lastReadable()
-                                         .fold(() -> wording.withoutReadable,
-                                               _ -> wording.withLastReadable),
+                                   before.lastReadable().fold(() -> NOTHING_READABLE, _ -> KEPT),
                                    cause.message());
         }
 

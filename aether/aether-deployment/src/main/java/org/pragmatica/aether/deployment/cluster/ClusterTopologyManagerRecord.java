@@ -416,7 +416,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
                                                 ConcurrentHashMap.newKeySet(),
                                                 new ConcurrentHashMap<>(),
                                                 e4ReadTimeout,
-                                                StoredConfigReader.storedConfigReader(StoredConfigReader.Wording.TOPOLOGY));
+                                                StoredConfigReader.storedConfigReader());
     }
 
     @Override
@@ -2002,6 +2002,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     public synchronized void installCommunityPlacement(CommunityPlacementReconciler reconciler) {
         communityPlacement.set(Option.some(reconciler));
         reconciler.holdAutonomy(subject -> scalingHeld(subject, ScalingAsker.COMMUNITY, true));
+        reconciler.readStoredConfigWith(storedConfig);
         startWorkerTopologyPolling(TimeSpan.timeSpan(10).seconds());
     }
 
