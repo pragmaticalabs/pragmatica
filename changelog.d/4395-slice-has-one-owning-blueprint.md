@@ -18,6 +18,8 @@
   [verified: CrossBlueprintDependencyTest]
 - When a publish is refused, the leader holds the stored version of the blueprint and gives it each slice it declares whose committed target names it,
   because a new leader reads the same from the store. [verified: RefusedRepublishTest]
+- When the refused version declares another version of a slice that runs, the version that runs keeps its routes, because the slice's committed target
+  still names it; a later accepted publish replaces them, and deleting the application removes them. [verified: RefusedUpgradeTest]
 - A register-only publish opens no apply and records no deployment in progress. It is refused with 409 while an apply of the same blueprint version
   is open, and removes the apply record and the outcome of an ended one. [verified: CrossBlueprintDependencyTest]
 - No version of a blueprint is deleted while any version of it is being rolled out; the request is refused with 409.

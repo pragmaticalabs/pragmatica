@@ -34,6 +34,7 @@ import static org.pragmatica.aether.deployment.cluster.fsm2.Fixtures.*;
 import static org.pragmatica.aether.deployment.cluster.fsm2.LcSupport.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
+
 /// A republish that moves a slice to another version and also declares a slice of another application is refused and stored; the version that runs
 /// keeps its routes, because the slice's committed target still names it.
 class RefusedUpgradeTest {
@@ -45,6 +46,7 @@ class RefusedUpgradeTest {
     private static final String LATER = "attempt-3";
     private static final List<NodeId> CORES = List.of(CORE_1, CORE_2, CORE_3);
     private static final List<Artifact> VERSIONS = List.of(ORDERS, ORDERS_V2, ORDERS_V3);
+
     private static final List<DeclaredRoute> ROUTES = List.of(DeclaredRoute.declaredRoute("GET", "/orders"));
 
     /// The committed target names the version that runs, so its route stays live and the refused version's does not become live.
@@ -53,7 +55,6 @@ class RefusedUpgradeTest {
         var h = runningThenRefused();
 
         settleDown(h);
-
         assertOnlyTheRunningVersionIsLive(h);
     }
 
@@ -64,7 +65,6 @@ class RefusedUpgradeTest {
 
         newLeader(h);
         settleDown(h);
-
         assertOnlyTheRunningVersionIsLive(h);
     }
 
@@ -76,7 +76,6 @@ class RefusedUpgradeTest {
         lose(h, CORE_1);
         assertThat(running(h, ORDERS)).as("control: one instance is lost").hasSize(2);
         settleDown(h);
-
         assertOnlyTheRunningVersionIsLive(h);
     }
 
@@ -87,8 +86,8 @@ class RefusedUpgradeTest {
 
         refuse(h, LATER, ORDERS_V3);
         settleDown(h);
-
-        assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("1.0.0", "Published at attempt-1", "3.0.0", "Declared at attempt-3"));
+        assertThat(rows(h)).as("the route rows")
+                  .isEqualTo(Map.of("1.0.0", "Published at attempt-1", "3.0.0", "Declared at attempt-3"));
     }
 
     /// The target follows the accepted version, so the earlier version's row goes and only the accepted version's route is live.
@@ -96,9 +95,10 @@ class RefusedUpgradeTest {
     void theNextAcceptedVersion_replacesTheRoute() {
         var h = runningThenRefused();
 
-        publish(h, version(APP, LATER, Map.of(ORDERS_V2, ROUTES), slice(ORDERS_V2, 3, 1, Set.of())), stored(h));
+        publish(h,
+                version(APP, LATER, Map.of(ORDERS_V2, ROUTES), slice(ORDERS_V2, 3, 1, Set.of())),
+                stored(h));
         settleDown(h);
-
         assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("2.0.0", "Published at attempt-3"));
         assertThat(running(h, ORDERS_V2)).as("the instances of the accepted version").hasSize(3);
         assertThat(running(h, ORDERS)).as("the instances of the earlier version").isEmpty();
@@ -110,8 +110,9 @@ class RefusedUpgradeTest {
         var h = running();
 
         h.holdKinds = Set.of(SubmitKind.TARGETS);
-        publish(h, version(APP, REPUBLISHED, Map.of(ORDERS_V2, ROUTES), slice(ORDERS_V2, 3, 1, Set.of())), stored(h));
-
+        publish(h,
+                version(APP, REPUBLISHED, Map.of(ORDERS_V2, ROUTES), slice(ORDERS_V2, 3, 1, Set.of())),
+                stored(h));
         assertThat(targetVersion(h)).as("control: the target names the earlier version").isEqualTo(Option.some("1.0.0"));
         assertThat(rows(h)).as("the route rows").isEqualTo(Map.of("2.0.0", "Declared at attempt-2"));
     }
@@ -121,10 +122,11 @@ class RefusedUpgradeTest {
     void aSliceAnotherVersionTakesOver_losesTheRoute() {
         var h = runningThenRefused();
 
-        publish(h, version(APP_V2, LATER, Map.of(), slice(ORDERS, 3, 1, Set.of())));
+        publish(h,
+                version(APP_V2, LATER, Map.of(), slice(ORDERS, 3, 1, Set.of())));
         settleDown(h);
-
-        assertThat(target(h).map(SliceTargetValue::owningBlueprint)).as("control: the target names the other version").isEqualTo(Option.some(APP_V2));
+        assertThat(target(h).map(SliceTargetValue::owningBlueprint)).as("control: the target names the other version")
+                  .isEqualTo(Option.some(APP_V2));
         assertThat(rows(h)).as("the route rows of the running slice version").doesNotContainKey("1.0.0");
     }
 
@@ -136,13 +138,13 @@ class RefusedUpgradeTest {
         h.seedRemove(new AppBlueprintKey(APP));
         h.drain();
         settleDown(h);
-
         assertThat(rows(h)).as("the route rows").isEmpty();
     }
 
     private static void assertOnlyTheRunningVersionIsLive(FsmHarness h) {
         assertThat(rows(h)).as("the route row of the running version").containsEntry("1.0.0", "Published at attempt-1");
-        assertThat(rows(h).getOrDefault("2.0.0", "none")).as("the route row of the refused version").doesNotStartWith("Published");
+        assertThat(rows(h).getOrDefault("2.0.0", "none")).as("the route row of the refused version")
+                  .doesNotStartWith("Published");
         assertThat(running(h, ORDERS)).as("the instances of the running version").hasSize(3);
         assertThat(running(h, ORDERS_V2)).as("the instances of the refused version").isEmpty();
         assertThat(targetVersion(h)).as("the committed target").isEqualTo(Option.some("1.0.0"));
@@ -151,8 +153,10 @@ class RefusedUpgradeTest {
     private static FsmHarness running() {
         var h = active();
 
-        publish(h, blueprint(HOLDER.asString(), false, "holder", slice(BILLING, 1, 1, Set.of())));
-        publish(h, version(APP, ATTEMPT, Map.of(ORDERS, ROUTES), slice(ORDERS, 3, 1, Set.of())));
+        publish(h,
+                blueprint(HOLDER.asString(), false, "holder", slice(BILLING, 1, 1, Set.of())));
+        publish(h,
+                version(APP, ATTEMPT, Map.of(ORDERS, ROUTES), slice(ORDERS, 3, 1, Set.of())));
         follow(h, 20);
         assertThat(running(h, ORDERS)).as("control: three instances run").hasSize(3);
         assertThat(rows(h)).as("control: the route is live").isEqualTo(Map.of("1.0.0", "Published at " + ATTEMPT));
@@ -172,7 +176,11 @@ class RefusedUpgradeTest {
 
     /// The application's next version: its slice at another version, and the slice the holder has.
     private static void refuse(FsmHarness h, String attempt, Artifact orders) {
-        var republished = version(APP, attempt, Map.of(orders, ROUTES), slice(orders, 3, 1, Set.of()), slice(BILLING, 1, 1, Set.of()));
+        var republished = version(APP,
+                                  attempt,
+                                  Map.of(orders, ROUTES),
+                                  slice(orders, 3, 1, Set.of()),
+                                  slice(BILLING, 1, 1, Set.of()));
 
         h.clearLog();
         publish(h, republished, stored(h));
@@ -180,7 +188,10 @@ class RefusedUpgradeTest {
         assertThat(stored(h)).as("control: the refused version is stored").isEqualTo(Option.some(republished));
     }
 
-    private static AppBlueprintValue version(BlueprintId id, String attempt, Map<Artifact, List<DeclaredRoute>> routes, ResolvedSlice... slices) {
+    private static AppBlueprintValue version(BlueprintId id,
+                                             String attempt,
+                                             Map<Artifact, List<DeclaredRoute>> routes,
+                                             ResolvedSlice... slices) {
         var value = blueprint(id.asString(), false, attempt, slices);
 
         return AppBlueprintValue.appBlueprintValue(value.blueprint(), false, attempt, routes, value.publishedAt());
@@ -195,7 +206,8 @@ class RefusedUpgradeTest {
     }
 
     private static Option<String> targetVersion(FsmHarness h) {
-        return target(h).map(value -> value.currentVersion().withQualifier());
+        return target(h).map(value -> value.currentVersion()
+                                           .withQualifier());
     }
 
     /// Every committed route row, by the slice version it is for.
@@ -212,7 +224,8 @@ class RefusedUpgradeTest {
 
     private static List<NodeId> running(FsmHarness h, Artifact artifact) {
         return CORES.stream()
-                    .filter(core -> h.store.getTyped(new SliceObservedKey(core, artifact), SliceObservedValue.class)
+                    .filter(core -> h.store.getTyped(new SliceObservedKey(core, artifact),
+                                                     SliceObservedValue.class)
                                            .filter(row -> row.state() == SliceObservedState.ACTIVE)
                                            .isPresent())
                     .toList();
@@ -243,7 +256,10 @@ class RefusedUpgradeTest {
 
     private static void follow(FsmHarness h, int rounds) {
         for (var round = 0; round < rounds; round++) {
-            CORES.forEach(core -> node(h, core, 11).follows(ORDERS).follows(ORDERS_V2).follows(ORDERS_V3).follows(BILLING));
+            CORES.forEach(core -> node(h, core, 11).follows(ORDERS)
+                                      .follows(ORDERS_V2)
+                                      .follows(ORDERS_V3)
+                                      .follows(BILLING));
             VERSIONS.forEach(artifact -> publishRoutes(h, artifact));
             h.drain();
             h.advanceBySeconds(5);
@@ -252,7 +268,8 @@ class RefusedUpgradeTest {
 
     private static void publishRoutes(FsmHarness h, Artifact artifact) {
         running(h, artifact).stream()
-                            .filter(core -> h.store.get(new NodeRoutesKey(core, artifact)).isEmpty())
-                            .forEach(core -> RouteFixtures.publishRoutes(h, core, artifact));
+               .filter(core -> h.store.get(new NodeRoutesKey(core, artifact))
+                                      .isEmpty())
+               .forEach(core -> RouteFixtures.publishRoutes(h, core, artifact));
     }
 }
