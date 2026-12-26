@@ -128,6 +128,8 @@ class GeneratedProjectsBuildIT {
                                                                               variant.name(), variant.expectedFiles().size())
                                                                          .isEmpty();
         assertThat(log).as("the build of %s ends in BUILD SUCCESS", variant.name()).contains("BUILD SUCCESS");
+        // Both are warnings of the slice processor: the generated slice answered a blank name with 500 instead of 422 (#2793).
+        assertThat(log).as("routes.toml of %s maps every error of its slice", variant.name()).doesNotContain("Unmapped Cause", "Dead error pattern");
 
         var generated = generatedFileNames(outcome.log().getParent());
 
