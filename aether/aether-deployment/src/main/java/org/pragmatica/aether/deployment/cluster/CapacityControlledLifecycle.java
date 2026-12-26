@@ -28,6 +28,7 @@ import java.util.stream.IntStream;
 import org.pragmatica.aether.config.cluster.ClusterBootstrapConfigParser;
 import org.pragmatica.aether.config.cluster.SourceProfile;
 import org.pragmatica.aether.config.cluster.SourceType;
+import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.MachineDeleteRefusal;
 import org.pragmatica.aether.environment.*;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -1786,6 +1787,68 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                           CapacityReservationValue reservation) {
         return fenced(List.of(records().witness(node, Option.some(reservation))),
                       () -> delegate.terminateNode(node, source, binding));
+    }
+
+    /// The operator's delete. DELETING is committed before the provider is asked, so from then on the node is not admitted under this reservation, and a repeat,
+    /// also by the next leader, goes on from there. `allowed` runs before that commit and again in the continuation of the witness: what changed in between
+    /// refuses the provider call.
+    @Override
+    public Promise<Unit> deleteMachine(NodeId node, Supplier<Promise<Unit>> allowed) {
+        return ensureTerminationInventory().flatMap(_ -> allowed.get())
+                                         .flatMap(_ -> reservedDeleting(node))
+                                         .flatMap(deleting -> deleteReserved(node, deleting, allowed));
+    }
+
+    private Promise<CapacityReservationValue> reservedDeleting(NodeId node) {
+        return records().reservation(node)
+                      .toResult(MachineDeleteRefusal.NotReserved.notReserved(node))
+                      .async()
+                      .flatMap(read -> commitDeleting(node, read));
+    }
+
+    private Promise<CapacityReservationValue> commitDeleting(NodeId node, CapacityReservationValue read) {
+        if (read.admission() == AdmissionState.DELETING) {
+            return Promise.success(read);
+        }
+
+        var deleting = records().replace(node, read, read.withAdmission(AdmissionState.DELETING));
+
+        return transact(records().recordKey(node), List.of(deleting)).flatMap(_ -> committedDeleting(node));
+    }
+
+    /// The store decides, not the answer of the commit: a commit refused because another delete came first finds DELETING here and goes on; any other refused
+    /// commit ends the delete.
+    private Promise<CapacityReservationValue> committedDeleting(NodeId node) {
+        return records().reservation(node)
+                      .filter(value -> value.admission() == AdmissionState.DELETING)
+                      .toResult(MachineDeleteRefusal.Refused.refused(node, MachineDeleteRefusal.Reason.CHANGED))
+                      .async();
+    }
+
+    /// The instance is resolved before the witness, as in [#resolveAndIssue]. None resolved: no provider call; the listing closes the reservation.
+    private Promise<Unit> deleteReserved(NodeId node,
+                                         CapacityReservationValue deleting,
+                                         Supplier<Promise<Unit>> allowed) {
+        var source = SourceName.sourceNameOrDefault(deleting.sourceName());
+        var binding = deleting.sourceBinding();
+
+        return delegate.ownInstancesOf(node, source, binding)
+                       .flatMap(instances -> resolvedInstance(node, instances).async())
+                       .flatMap(instance -> instance.fold(Promise::unitPromise,
+                                                          id -> deleteFenced(node, source, deleting, id, allowed)))
+                       .flatMap(_ -> instancesForNode(node, source, binding).mapToUnit());
+    }
+
+    private Promise<Unit> deleteFenced(NodeId node,
+                                       SourceName source,
+                                       CapacityReservationValue deleting,
+                                       InstanceId instance,
+                                       Supplier<Promise<Unit>> allowed) {
+        return fenced(List.of(records().witness(node, Option.some(deleting))),
+                      () -> allowed.get()
+                                   .flatMap(_ -> delegate.terminateInstance(instance,
+                                                                            source,
+                                                                            deleting.sourceBinding())));
     }
 
     /// The port of C1 (see [FencePort]): submit a witness-only leader transaction, then, in its continuation, run `effect` only if the

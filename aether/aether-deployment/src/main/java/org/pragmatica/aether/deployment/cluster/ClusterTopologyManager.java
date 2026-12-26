@@ -332,13 +332,10 @@ public interface ClusterTopologyManager extends TopologyManager {
     sealed interface MachineDeleteRefusal extends org.pragmatica.lang.Cause {
         enum General implements MachineDeleteRefusal {
             NOT_ACTIVE("This node is not the active leader; repeat the command");
-
             private final String message;
-
             General(String message) {
                 this.message = message;
             }
-
             @Override
             public String message() {
                 return message;
@@ -374,9 +371,7 @@ public interface ClusterTopologyManager extends TopologyManager {
             DRAIN_OPEN("the node has an open drain"),
             NOT_PROVISIONED("the cluster did not create it"),
             CHANGED("its record changed meanwhile; check the node and repeat the command");
-
             private final String text;
-
             Reason(String text) {
                 this.text = text;
             }

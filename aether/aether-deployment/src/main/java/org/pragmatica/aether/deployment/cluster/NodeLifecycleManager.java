@@ -7,6 +7,7 @@ package org.pragmatica.aether.deployment.cluster;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.pragmatica.aether.environment.ClusterName;
@@ -208,6 +209,13 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
     /// and incarnation are still the gate's. Only the capacity boundary serves it; transitional default until P1c moves every caller onto it.
     default Promise<Unit> terminateNode(ReapTicket ticket, SourceName source) {
         return EnvironmentError.operationNotSupported("Gated termination unavailable").promise();
+    }
+
+    /// The operator's delete of the machine of `nodeId`: the reservation is committed DELETING, then the provider is asked, and an empty listing with a proof of
+    /// absence closes the reservation. `allowed` is asked before that commit and once more right before the provider call; its refusal ends the delete with
+    /// no provider call. Only the capacity boundary serves it.
+    default Promise<Unit> deleteMachine(NodeId nodeId, Supplier<Promise<Unit>> allowed) {
+        return EnvironmentError.operationNotSupported("Machine delete unavailable").promise();
     }
 
     default Promise<List<InstanceInfo>> instancesForNode(NodeId nodeId, SourceName source) {
