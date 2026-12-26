@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
@@ -98,6 +99,8 @@ final class FsmHarness {
     boolean warningsCommit;
     ClusterState state = ClusterState.initial();
     boolean notifying = true;
+    private boolean planting;
+    private final Set<String> onlyRegisteredOwners = new LinkedHashSet<>();
     /// #3203 (CTO ruling 2026-11-20: rule E is a live-apply rule): this node has passed its adoption point, its first `Rebuild`. The store
     /// as seeded before it is the state the node installed or replays (KVStore.restoreSnapshot is silent, and a replayed put reaches the
     /// aggregator while `KVStore::isReplaying` reads true), so the harness reports `!live` as the aggregator's replay bit, the one input of
@@ -144,6 +147,7 @@ final class FsmHarness {
     // -- the applier ---------------------------------------------------------------------------------------------
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void onPut(KVStoreNotification.ValuePut put) {
+        recordOnlyRegisteredOwners(put.cause().key());
         published(put);
         if (!notifying) {
             return;
@@ -205,8 +209,18 @@ final class FsmHarness {
 
     /// Write a value as a test fixture, as the right writer would: a bare Put for an unmarked value, a one-mutation
     /// `LeaderTransaction` for a `LeaderAuthorized` one. Notifications are delivered to the FSM like any other.
-    @SuppressWarnings({"unchecked", "rawtypes"})
     void seed(AetherKey key, AetherValue value) {
+        planting = true;
+        plant(key, value);
+        planting = false;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void plant(AetherKey key, AetherValue value) {
+        if (value instanceof AetherValue.SliceTargetValue target && target.owningBlueprint().equals(Fixtures.TARGET_OWNER)) {
+            registerTargetOwner();
+        }
+
         if (key instanceof AetherKey.DirectiveReceiptKey) {
             plantEffect(new KVCommand.Put<AetherKey, AetherValue>(key, value));
         } else if (value instanceof LeaderAuthorized) {
@@ -253,6 +267,16 @@ final class FsmHarness {
         var revision = raw.committedRevision();
 
         raw.applyEffects(new ReplicaEntry(IncarnationTag.NONE, revision, revision, "plant", List.of(effect)));
+    }
+
+    /// The target of an owner that is not published is removed as an orphan.
+    void registerTargetOwner() {
+        var key = new AetherKey.AppBlueprintKey(Fixtures.TARGET_OWNER);
+
+        if (store.get(key).isEmpty()) {
+            applyCommand(new KVCommand.Put<AetherKey, AetherValue>(key,
+                                                                   Fixtures.blueprint(Fixtures.TARGET_OWNER.asString(), true, "owner")));
+        }
     }
 
     /// Seed without telling the FSM (state that already existed before it was activated).
@@ -471,6 +495,25 @@ final class FsmHarness {
 
     boolean isActive() {
         return state instanceof ClusterState.Active;
+    }
+
+    /// A version that is only registered runs nothing, so after no commit a blueprint row that owns a slice target is `registerOnly`.
+    void assertNoTargetOwnerIsOnlyRegistered() {
+        assertThat(onlyRegisteredOwners).as("target owners that were only registered after a commit").isEmpty();
+    }
+
+    /// The store applies a whole transaction before it notifies, so this reads the rows as the commit left them.
+    private void recordOnlyRegisteredOwners(Object written) {
+        if (planting || !(written instanceof AetherKey.SliceTargetKey || written instanceof AetherKey.AppBlueprintKey)) {
+            return;
+        }
+
+        store.forEach(AetherKey.SliceTargetKey.class,
+                      AetherValue.SliceTargetValue.class,
+                      (_, target) -> store.getTyped(new AetherKey.AppBlueprintKey(target.owningBlueprint()),
+                                                    AetherValue.AppBlueprintValue.class)
+                                          .filter(AetherValue.AppBlueprintValue::registerOnly)
+                                          .onPresent(owner -> onlyRegisteredOwners.add(owner.blueprint().id().asString())));
     }
 
     // -- observation ---------------------------------------------------------------------------------------------

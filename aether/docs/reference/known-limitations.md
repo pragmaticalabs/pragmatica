@@ -156,28 +156,38 @@ We neither claim it works nor hide that it is the open frontier. Until #367 prod
   ordering is a timing margin, not a no-double-active guarantee.
 - **The slices of a crashed worker are placed again after 17 s at the defaults, not at once (#3374).** The Dead verdict
   says only that the core does not hear from the worker, so the leader keeps the slots of that worker empty until the
-  stop bound has passed since it took the departure. A new leader waits the full bound again. Other instances of the
-  slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
+  stop bound has passed since the departure record was committed; a commit that is delayed delays them too (#4678). A new
+  leader waits the full bound again. The slots of a worker found stale are filled again in the same way. The
+  process that left stops within 17 s of its last contact with a core, at the defaults. Start a new process under a new node id, never the old one: a core that saw the old process and has not restarted since refuses the new one, which then logs `FATAL: this node's identity <id> was refused by the cluster` and exits with code 78, and a leader that holds the id Dead does not admit it either. Other instances
+  of the slice keep serving; a slice whose only instance ran there is unavailable until then. Not held, or not covered:
   - **A paused worker process.** The bound holds for a process that runs. One paused for longer (a stopped VM, a long
     stop of the whole process) can continue its slices after they have been placed elsewhere, until its fence runs.
   - **A commanded drain that is cut off.** A worker that acknowledged a commanded drain is not held: its slots are refilled
     when it is declared Dead. If it lost the core before the drain ended, it can still run its slices beside the
     replacements, until its own stop bound at the latest: 17 s at the defaults, counted from the loss of the core.
+    If it still reaches a core, it runs until its drain ends, 30 s at the defaults.
+    A commanded drain whose DRAINING report the deciding leader never saw is recorded as an ordinary departure: the cores
+    fall silent and the worker's fence ends the drain within the stop bound (17 s at the defaults).
   - **Single-node scheduled tasks.** A single-node task whose worker is declared dead may start elsewhere while the first
     run still goes on; tasks must be idempotent or fenced. See the [resource reference](../slice-developers/resource-reference.md).
   - **A new governor right after a worker is cut off.** A slot is free as soon as its worker leaves the ready view. After
     its last pong a worker stays there for `community_absence`, which is longer than the stop bound, but a new governor
     voids the report of the previous one at once. If the new governor never heard the worker, the slot is refilled before
     any departure, and two instances can run side by side for up to about 10 s at the defaults.
-  - **A dead worker that still reaches a core.** The stop bound counts from a worker's last contact with any core. A dead
-    worker that still reaches a core which has not declared it dead can keep its instances running beside the
-    replacements for longer than the bound (#4678).
+  - **A departed worker that reaches only a core cut off from the other cores.** A core stops contacting a departed worker
+    once it has applied the departure record (#4678). A core without a majority does not receive that record and goes on
+    contacting the worker, so its instances can run beside the replacements until that core halts on quorum loss or
+    applies the record, plus the stop bound. That holds only while the worker reaches no other core. If it reaches the
+    other cores again before its fence has fired, there is no fixed time limit: what stops it in the end is its own local
+    drain, once it reads the removal of its directive from a core that still tracks it as not DEAD. If every core it
+    reaches holds it DEAD, nothing stops it. Two more cases are outside the 17 s: a core that applies the departure
+    record more than about 5 s late, and a paused worker process (above).
   - **A new leader that has no Dead verdict.** A core that joined after the worker died is not told of that death: the
     view a core sends to a joiner leaves dead members out, and what the joiner may still pick up from ordinary gossip is
     not guaranteed. If the leader changes to such a core before the departure is recorded, and the worker's community has
     no live governor to report it, the worker's directive and its slice rows stay. The operator's forced clear of the
     node ends it.
-  `[mechanism: Holds starts the wait when the leader takes the departure and placement writes no goal for a held slot; pinned in-JVM by DepartureHoldTest]`
+  `[mechanism: Holds keeps the slots from the departure on, starts the wait when the departure record commits, and placement writes no goal for a held slot; pinned in-JVM by DepartureHoldTest]`
 - **A community with silent members is not demoted (#4451).** The deployment engine counts every roster
   member as live until that member departs, so a community whose members the core has observed absent
   stays ACTIVE. New placements still require the member to be in the READY view. The legacy engine dropped

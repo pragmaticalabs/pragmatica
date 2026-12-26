@@ -37,6 +37,7 @@ import org.pragmatica.http.routing.RequestContext;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -55,7 +56,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DeployUnreadableRecordRouteTest {
     private static final NodeId SELF = NodeId.nodeId("node-1").unwrap();
     private static final String FIRST = "org.test:first-app:2.0.0";
-    private static final String OTHER = "org.test:other-app:3.0.0";
+    private static final String OTHER = "org.test:first-app:3.0.0";
     private static final String WAY_OUT = "rollback ";
     private static final Version RUNNING = Version.version("1.0.0").unwrap();
 
@@ -101,7 +102,9 @@ class DeployUnreadableRecordRouteTest {
     private void seedCluster() {
         store.process(store.createBatch((List) List.of(new KVCommand.Put<>(LeaderKey.INSTANCE, new LeaderValue(SELF, 1)))));
         put(SliceTargetKey.sliceTargetKey(slice("1.0.0").base()),
-            SliceTargetValue.sliceTargetValue(RUNNING, 3));
+            SliceTargetValue.sliceTargetValue(RUNNING,
+                                              3,
+                                              BlueprintId.blueprintId(FIRST).unwrap()));
         publish(FIRST, "2.0.0");
         publish(OTHER, "3.0.0");
     }
@@ -167,7 +170,8 @@ class DeployUnreadableRecordRouteTest {
     /// A leader that has just restored its deployments from the store.
     private DeploymentManager manager() {
         var node = proxy(ClusterNode.class, this::clusterCall);
-        var manager = DeploymentManager.deploymentManager((ClusterNode<KVCommand<AetherKey>>) node, store);
+        var manager = DeploymentManager.deploymentManager((ClusterNode<KVCommand<AetherKey>>) node,
+                                                          store);
 
         manager.activate().await();
 

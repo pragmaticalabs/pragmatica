@@ -29,6 +29,7 @@ import org.pragmatica.cluster.node.rabia.RabiaNode;
 import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
@@ -173,7 +174,7 @@ class DeploymentManagerImplStatusTest {
                    List.of(new KVCommand.Put<AetherKey, AetherValue>(AppBlueprintKey.appBlueprintKey(blueprint.id()),
                                                                      AppBlueprintValue.appBlueprintValue(blueprint, 1L)),
                            new KVCommand.Put<AetherKey, AetherValue>(SliceTargetKey.sliceTargetKey(QUALIFIED_SLICE.base()),
-                                                                     SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3))));
+                                                                     SliceTargetValue.sliceTargetValue(OLD_QUALIFIED, 3, blueprint.id()))));
             SliceTargetOverridePreservationTest.seedLeaderAndOwner(store);
             realManager = DeploymentManager.deploymentManager(committingNode(store), store);
             realManager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));

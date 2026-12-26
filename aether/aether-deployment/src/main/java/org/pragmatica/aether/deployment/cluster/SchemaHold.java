@@ -94,6 +94,6 @@ public interface SchemaHold {
         return kvStore.get(SliceTargetKey.sliceTargetKey(artifact.base()))
                       .filter(SliceTargetValue.class::isInstance)
                       .map(SliceTargetValue.class::cast)
-                      .flatMap(SliceTargetValue::owningBlueprint);
+                      .map(SliceTargetValue::owningBlueprint);
     }
 }

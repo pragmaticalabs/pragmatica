@@ -7,6 +7,7 @@ import java.util.List;
 
 import io.netty.buffer.ByteBuf;
 import org.pragmatica.aether.artifact.Artifact;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -66,7 +67,7 @@ class CoDeployedTopicAddressingTest {
     private void deploy(Artifact slice, Artifact owningBlueprint) {
         var value = SliceTargetValue.sliceTargetValue(slice.version(),
                                                       3,
-                                                      Option.some(BlueprintId.blueprintId(owningBlueprint)));
+                                                      BlueprintId.blueprintId(owningBlueprint));
 
         apply(SliceTargetKey.sliceTargetKey(slice.base()), value);
     }
@@ -153,18 +154,6 @@ class CoDeployedTopicAddressingTest {
             assertThat(OwningBlueprintResolver.owningBlueprintOf(kvStore, PUBLISHER_SLICE)).isEqualTo(Option.none());
             assertThat(subscriberAddress(PUBLISHER_SLICE)).isEqualTo(expected);
             assertThat(publisherAddress(PUBLISHER_SLICE)).isEqualTo(expected);
-        }
-
-        /// A slice target committed WITHOUT an owner (the standalone-deployment factory) is the same
-        /// state as no target at all for addressing purposes.
-        @Test
-        void sliceTargetWithoutOwner_fallsBackToItsOwnCoordinates() {
-            var value = SliceTargetValue.sliceTargetValue(PUBLISHER_SLICE.version(), 3);
-
-            apply(SliceTargetKey.sliceTargetKey(PUBLISHER_SLICE.base()), value);
-
-            assertThat(OwningBlueprintResolver.owningBlueprintOf(kvStore, PUBLISHER_SLICE)).isEqualTo(Option.none());
-            assertThat(publisherAddress(PUBLISHER_SLICE)).isEqualTo(subscriberAddress(PUBLISHER_SLICE));
         }
     }
 

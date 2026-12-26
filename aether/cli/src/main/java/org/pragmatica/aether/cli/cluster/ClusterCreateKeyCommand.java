@@ -3,8 +3,6 @@
 // Licensed under the Apache License, Version 2.0. See LICENSE-APACHE-2.0 in the repository root for full terms.
 package org.pragmatica.aether.cli.cluster;
 
-import java.security.SecureRandom;
-import java.util.Base64;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.Callable;
@@ -25,7 +23,6 @@ import static org.pragmatica.aether.management.route.ManagementRoute.CLUSTER_KEY
 @Command(name = "create-key", description = "Create a new cluster API key with an explicit authorization role")
 @SuppressWarnings({"JBCT-RET-01", "JBCT-PAT-01"})
 class ClusterCreateKeyCommand implements Callable<Integer> {
-    private static final int KEY_BYTES = 32;
     private static final long DEFAULT_GRACE_PERIOD_MS = 5 * 60 * 1000L;
     private static final Set<String> VALID_ROLES = Set.of("ADMIN", "OPERATOR", "VIEWER");
 
@@ -57,7 +54,7 @@ class ClusterCreateKeyCommand implements Callable<Integer> {
             return new CreateKeyError.InvalidRole(role).result();
         }
 
-        var newKey = generateApiKey();
+        var newKey = RandomToken.randomToken();
         var newKeyHash = KvStoreApiKeyHasher.hashKey(newKey);
         var newKeyId = "ak_" + newKeyHash.substring(0, 8);
 
@@ -100,16 +97,6 @@ class ClusterCreateKeyCommand implements Callable<Integer> {
         System.err.println("Error: " + cause.message());
 
         return ExitCode.ERROR;
-    }
-
-    private static String generateApiKey() {
-        var bytes = new byte[KEY_BYTES];
-
-        new SecureRandom().nextBytes(bytes);
-
-        return Base64.getUrlEncoder()
-                     .withoutPadding()
-                     .encodeToString(bytes);
     }
 
     sealed interface CreateKeyError extends Cause {

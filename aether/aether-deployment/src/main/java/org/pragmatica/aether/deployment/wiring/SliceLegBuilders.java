@@ -800,7 +800,7 @@ final class SliceLegBuilders {
                       .get(SliceTargetKey.sliceTargetKey(artifact.base()))
                       .filter(SliceTargetValue.class::isInstance)
                       .map(SliceTargetValue.class::cast)
-                      .flatMap(SliceTargetValue::owningBlueprint);
+                      .map(SliceTargetValue::owningBlueprint);
     }
 
     private List<StreamRole> streamRoleDeclarations(Artifact artifact, Slice slice) {

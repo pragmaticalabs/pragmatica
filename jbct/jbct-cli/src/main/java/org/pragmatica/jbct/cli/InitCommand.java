@@ -11,6 +11,7 @@ import org.pragmatica.jbct.init.GitHubVersionResolver;
 import org.pragmatica.jbct.init.PersistenceAdder;
 import org.pragmatica.jbct.init.ProjectInitializer;
 import org.pragmatica.jbct.init.SliceProjectInitializer;
+import org.pragmatica.jbct.init.TerraProjectInitializer;
 import org.pragmatica.lang.Cause;
 
 import picocli.CommandLine.Command;
@@ -33,6 +34,9 @@ public class InitCommand implements Callable<Integer> {
     @Option(names = {"--no-slice"}, description = "Create a plain JBCT project (no Aether slice)")
     boolean noSlice;
 
+    @Option(names = {"--terra"}, description = "Create a Terra project: one Java application, no cluster")
+    boolean terra;
+
     @Option(names = {"--name"}, description = "Slice name (default: HelloWorld)", defaultValue = "HelloWorld")
     String sliceName;
 
@@ -51,7 +55,7 @@ public class InitCommand implements Callable<Integer> {
     @Option(names = {"--pragmatica-version"}, description = "Override pragmatica-lite version")
     String pragmaticaVersion;
 
-    @Option(names = {"--aether-version"}, description = "Override aether version (slice projects only)")
+    @Option(names = {"--aether-version"}, description = "Override aether version (slice and Terra projects)")
     String aetherVersion;
 
     @Option(names = {"--jbct-version"}, description = "Override jbct-maven-plugin version")
@@ -63,6 +67,12 @@ public class InitCommand implements Callable<Integer> {
         if (!isValidPackageName(groupId)) {
             System.err.println("Error: Invalid group ID '" + groupId + "'");
             System.err.println("Group ID must be a valid Java package name (e.g., com.example, org.mycompany)");
+
+            return 1;
+        }
+
+        if (terra && noSlice) {
+            System.err.println("Error: --terra and --no-slice exclude each other");
 
             return 1;
         }
@@ -79,9 +89,11 @@ public class InitCommand implements Callable<Integer> {
         var isSliceProject = !noSlice;
         // Create project structure unless --ai-only
         if (!aiOnly) {
-            var projectType = isSliceProject
-                              ? "slice"
-                              : "JBCT";
+            var projectType = terra
+                              ? "Terra"
+                              : isSliceProject
+                                ? "slice"
+                                : "JBCT";
 
             System.out.println("Initializing " + projectType + " project in: " + projectDir);
             // Create directory if it's a new project
@@ -95,9 +107,11 @@ public class InitCommand implements Callable<Integer> {
                 }
             }
 
-            var projectResult = isSliceProject
-                                ? initSliceProject()
-                                : initRegularProject();
+            var projectResult = terra
+                                ? initTerraProject()
+                                : isSliceProject
+                                  ? initSliceProject()
+                                  : initRegularProject();
 
             if (!projectResult) {
                 return 1;
@@ -130,7 +144,9 @@ public class InitCommand implements Callable<Integer> {
         // Print summary
         System.out.println();
         if (projectCreated) {
-            if (isSliceProject) {
+            if (terra) {
+                printTerraNextSteps();
+            } else if (isSliceProject) {
                 System.out.println("Slice project initialized successfully!");
                 System.out.println();
                 System.out.println("Next steps:");
@@ -238,6 +254,32 @@ public class InitCommand implements Callable<Integer> {
     private String effectiveJbctVersion() {
         return org.pragmatica.lang.Option.option(jbctVersion)
                                          .or(GitHubVersionResolver::defaultJbctVersion);
+    }
+
+    /// The versions are the running build's own unless given, so no lookup runs (#2793).
+    private boolean initTerraProject() {
+        return TerraProjectInitializer.terraProjectInitializer(projectDir,
+                                                               groupId,
+                                                               artifactId,
+                                                               sliceName,
+                                                               effectiveJbctVersion(),
+                                                               effectivePragmaticaVersion(),
+                                                               effectiveAetherVersion())
+                                      .flatMap(TerraProjectInitializer::initialize)
+                                      .onSuccess(this::printCreatedFiles)
+                                      .onFailure(cause -> System.err.println("Error: " + cause.message()))
+                                      .map(_ -> true)
+                                      .or(false);
+    }
+
+    private void printTerraNextSteps() {
+        System.out.println("Terra project initialized successfully!");
+        System.out.println();
+        System.out.println("Next steps:");
+        System.out.println("  1. cd " + projectDir.getFileName());
+        System.out.println("  2. mvn clean package");
+        System.out.println("  3. sh target/" + artifactId + "-terra/bin/terra");
+        System.out.println("  4. curl http://localhost:8080/api/hello/World");
     }
 
     private boolean initSliceProject() {

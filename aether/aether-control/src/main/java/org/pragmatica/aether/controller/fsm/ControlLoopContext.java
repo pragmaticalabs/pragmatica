@@ -269,7 +269,6 @@ public final class ControlLoopContext {
         return new ClusterController.Blueprint(artifact,
                                                target.targetInstances(),
                                                Math.max(target.effectiveMinInstances(), SliceSpec.MIN_INSTANCES),
-                                               target.owningBlueprint(),
                                                target.maxInstances(),
                                                target.scaleUpThreshold(),
                                                target.scaleDownThreshold());

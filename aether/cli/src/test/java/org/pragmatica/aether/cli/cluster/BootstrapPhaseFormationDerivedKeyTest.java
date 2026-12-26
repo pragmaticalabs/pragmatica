@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.pragmatica.aether.environment.ClusterName.clusterName;
 import static org.pragmatica.aether.environment.SourceName.sourceNameOrDefault;
 
@@ -122,6 +123,18 @@ class BootstrapPhaseFormationDerivedKeyTest {
         var key = BootstrapPhaseFormation.resolveManagementKey(context(Option.some(toml), CLUSTER_SECRET));
 
         assertThat(key.unwrap()).isEqualTo(ClusterSecretDerivation.bootstrapAdminKey(CLUSTER_SECRET).unwrap());
+    }
+
+    /// A configured key that cannot be sent is refused by the name of its source. The derived key does not replace it.
+    @Test
+    void managementKey_unusableConfiguredAdminKey_isRefusedWithoutItsValue() {
+        var toml = new TomlDocument(Map.of("app-http.api-keys.operator-key-head\noperator-key-tail",
+                                           Map.of("authorization_role", "ADMIN")));
+
+        BootstrapPhaseFormation.managementKey(context(Option.some(toml), CLUSTER_SECRET))
+                               .onSuccess(_ -> fail("Expected a refusal"))
+                               .onFailure(cause -> assertThat(cause.message()).contains("[app-http.api-keys]")
+                                                                              .doesNotContain("operator-key"));
     }
 
     private static TomlDocument simpleKeyToml() {
