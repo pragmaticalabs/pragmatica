@@ -3426,7 +3426,22 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// regains leadership, and clearing last makes the clear the completion signal of the whole backstop.
     @Contract
     private synchronized void graceTerminate(NodeId targetNodeId, long seq) {
-        ownedAttempt(targetNodeId, seq).onPresent(entry -> reapOwned(targetNodeId, entry));
+        ownedAttempt(targetNodeId, seq).onPresent(entry -> reapOrAwaitDrainEnd(targetNodeId, entry));
+    }
+
+    /// #4761: the grace backstop of a non-surplus drain waits as the departed reap does ([#terminateDeparted], which covers the surplus
+    /// trim). The entry stays pending while it waits, so a cancel still ends it and the expiry reads the same reason.
+    @Contract
+    private void reapOrAwaitDrainEnd(NodeId targetNodeId, DrainAttempt entry) {
+        var nonSurplus = entry.reason().filter(reason -> !reason.isSurplusTrim()).isPresent();
+
+        if (nonSurplus && orderedDrains.get().mayStillRun(targetNodeId)) {
+            SharedScheduler.schedule(() -> graceTerminate(targetNodeId, entry.seq()), reapRecheckInterval());
+
+            return;
+        }
+
+        reapOwned(targetNodeId, entry);
     }
 
     /// The one rc6 exception to rule M: the reap decision runs under the monitor. The timer carries only `(target, seq)`; the

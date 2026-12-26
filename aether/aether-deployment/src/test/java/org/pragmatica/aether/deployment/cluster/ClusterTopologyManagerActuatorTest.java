@@ -1135,6 +1135,21 @@ class ClusterTopologyManagerActuatorTest {
         time.until(() -> forgotten.contains(PEER_D), PATIENCE);
     }
 
+    @Test
+    void decommissionReap_waitsWhileAnOrderedDrainMayStillRun() {
+        var mayStillRun = new AtomicBoolean(true);
+
+        ctm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+        ctm.activate();
+        ctm.onMembershipDecision(MembershipDecision.nodeDecommissioned(PEER_D, List.of(SELF, PEER_A, PEER_B)));
+        settleFor(timeSpan(1).seconds());
+        assertThat(lifecycleManager.terminatedNodeIds()).as("the drain may still be running").isEmpty();
+
+        mayStillRun.set(false);
+
+        time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
+    }
+
     private static ClusterTopologyManager.OrderedDrains orderedDrains(AtomicBoolean mayStillRun, List<NodeId> forgotten) {
         return new ClusterTopologyManager.OrderedDrains() {
             @Override
@@ -1353,6 +1368,36 @@ class ClusterTopologyManagerActuatorTest {
             awaitClearedExactlyOnce(PEER_D);
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
+        }
+
+        @Test
+        void surplusDrain_graceExpiry_waitsWhileAnOrderedDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            coreCountedMembers.set(SPARE_FIVE);
+            shortGraceCtm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            shortGraceCtm.drainNode(PEER_D, DrainReason.OVERPROVISION_PARTITION_HEAL).await();
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
+        }
+
+        @Test
+        void operatorDrain_graceExpiry_waitsWhileTheDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            shortGraceCtm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            shortGraceCtm.drainNode(PEER_D, DrainReason.OPERATOR_COMMAND).await();
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+            assertThat(drainCommandSinkCalls).contains(PEER_D);
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
         }
 
         /// R1′(b): a deficit no longer blocks the reap of a node that is NOT live — terminating it removes no
@@ -1897,6 +1942,23 @@ class ClusterTopologyManagerActuatorTest {
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(DEAD);
             assertThat(lifecycleManager.lastListFilter()).as("the listing is scoped to THIS cluster's core instances")
                                                          .isEqualTo(Map.of("aether-cluster", CLUSTER, "aether-role", "core"));
+        }
+
+        @Test
+        void activationReplay_waitsWhileAnOrderedDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            lifecycleManager.addInstance(DEAD, CLUSTER, "core");
+            var replayCtm = ctmWithDrainGrace(GRACE);
+
+            replayCtm.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            replayCtm.activate();
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(DEAD), PATIENCE);
         }
 
         /// #1543 E (v-1970 gap): a replacement still booting across a leader change is not tracked, not in flight on the NEW
@@ -2450,6 +2512,26 @@ class ClusterTopologyManagerActuatorTest {
             settleFor(timeSpan(300).millis());
 
             assertThat(lifecycleManager.terminatedNodeIds()).containsExactly(PEER_D);
+        }
+
+        @Test
+        void swimFaulty_reArmedReap_waitsWhileAnOrderedDrainMayStillRun() {
+            var mayStillRun = new AtomicBoolean(true);
+
+            swimAliveNodes.set(Set.of(PEER_D));
+            var reaper = activeCtm(FAST_GRACE);
+
+            reaper.setOrderedDrains(orderedDrains(mayStillRun, new CopyOnWriteArrayList<>()));
+            reaper.onMembershipDecision(removedD());
+            settleFor(timeSpan(1).seconds());
+            swimAliveNodes.set(Set.of());
+            reaper.onSwimFaulty(PEER_D);
+            settleFor(timeSpan(1).seconds());
+            assertThat(lifecycleManager.terminatedNodeIds()).isEmpty();
+
+            mayStillRun.set(false);
+
+            time.until(() -> lifecycleManager.terminatedNodeIds().contains(PEER_D), PATIENCE);
         }
 
         /// The control (72e179cfe: "not live" needs POSITIVE evidence): a node SWIM keeps reporting SUSPECTED, with no

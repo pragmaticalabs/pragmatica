@@ -67,8 +67,11 @@ class DrainCommandRegistryIdentityTest {
         registry.forgetOrder(NODE);
         assertThat(registry.orderedAt(NODE).isPresent()).as("an order still pinned stands").isTrue();
 
+        var stamped = registry.orderedAt(NODE);
+
         registry.projectExactly(Option.none(), 1L);
-        assertThat(registry.orderedAt(NODE).isPresent()).as("kept after the pin is dropped").isTrue();
+        assertThat(registry.orderedAt(NODE)).as("kept, unchanged, after the pin is dropped").isEqualTo(stamped);
+        assertThat(registry.orderedAt(NODE).isPresent()).isTrue();
 
         registry.forgetOrder(NODE);
         assertThat(registry.orderedAt(NODE).isPresent()).isFalse();
