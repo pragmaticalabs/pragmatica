@@ -49,6 +49,23 @@ public record DependencyModel(String parameterName,
              Option.none());
     }
 
+    /// A resource the generated factory provisions that no factory parameter declares: a method interceptor. Only the slice manifest reads it, so it carries no more than the manifest needs.
+    public static DependencyModel provisionedResource(String name,
+                                                      TypeMirror declaredType,
+                                                      ResourceQualifierModel qualifier) {
+        return new DependencyModel(name,
+                                   declaredType,
+                                   declaredType.toString(),
+                                   qualifier.resourceTypeSimpleName(),
+                                   "",
+                                   Option.none(),
+                                   Option.none(),
+                                   Option.some(qualifier),
+                                   false,
+                                   false,
+                                   Option.none());
+    }
+
     private static final String SLICE_ANNOTATION = "org.pragmatica.aether.slice.annotation.Slice";
     private static final String PUBLISHER_TYPE = "org.pragmatica.aether.slice.Publisher";
     private static final String STREAM_PUBLISHER_TYPE = "org.pragmatica.aether.slice.StreamPublisher";
@@ -196,6 +213,13 @@ public record DependencyModel(String parameterName,
                : Option.none();
     }
 
+    /// The type of the messages of a topic or of the events of a stream, as declared.
+    public Option<TypeMirror> messageType() {
+        return isPublisher() || isStreamResource()
+               ? eventTypeMirror(interfaceType)
+               : Option.none();
+    }
+
     /// Extract event type from StreamPublisher<T> or StreamAccess<T> generic parameter.
     /// Returns the qualified type name of T, or empty if not a stream resource or no type arg.
     public Option<String> streamEventType() {
@@ -236,6 +260,20 @@ public record DependencyModel(String parameterName,
         }
 
         return interfaceQualifiedName;
+    }
+
+    public DependencyModel renamed(String name) {
+        return new DependencyModel(name,
+                                   interfaceType,
+                                   interfaceQualifiedName,
+                                   interfaceSimpleName,
+                                   interfacePackage,
+                                   sliceArtifact,
+                                   version,
+                                   resourceQualifier,
+                                   sliceAnnotated,
+                                   hasFactoryMethod,
+                                   partitionKey);
     }
 
     public DependencyModel withResolved(String sliceArtifact, String version) {

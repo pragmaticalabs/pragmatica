@@ -60,6 +60,7 @@ B1.node.VersionRoutingKey -> fsm2:Fsm2Routes
 B10.WorkerAdmission -> fsm2:MembershipInputs.onWorkerJoin
 B10.cdm.WorkerJoin -> fsm2:MembershipInputs.onWorkerJoin
 B11.PlacementRedrive -> fsm2:MembershipInputs.onWorkerJoin
+B12.CoreAnswered -> fsm2:Fsm2System.onCoreAnswered
 B12.DrainReport -> fsm2:Fsm2System.onNodeDraining
 B13.Stop -> fsm2:Fsm2System.deactivateCluster
 B13.StopDrain -> fsm2:Fsm2System.drainNode
@@ -78,6 +79,7 @@ B21.readers.traffic.NodeDepartureKey -> fsm2:ObservedSliceFeed.trafficFeed[Endpo
 B21.readers.traffic.SliceObservedKey -> fsm2:ObservedSliceFeed.trafficFeed[EndpointRegistry$1endpointRegistry]
 B22.AllInstancesFailedDetector.activeInstances -> fsm2:observed
 B3.ActivationDriver -> fsm2:Fsm2System.reconcileActivation
+B3.ObserverResumed -> fsm2:Fsm2System.onObserverResumed
 B4.PassiveClientSwitch -> dropped
 B5.ConfigApplied -> fsm2:NodeFsmInput.ConfigChanged
 B6.SelfReady -> fsm2:SelfReady effect

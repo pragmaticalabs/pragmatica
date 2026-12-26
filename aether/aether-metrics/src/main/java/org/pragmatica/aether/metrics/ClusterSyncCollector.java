@@ -35,6 +35,7 @@ import org.pragmatica.cluster.metrics.ClusterSyncMessage.ClusterSyncPong;
 import org.pragmatica.cluster.metrics.ConnectivityState;
 import org.pragmatica.cluster.metrics.PeerConnectivityObservation;
 import org.pragmatica.cluster.metrics.PeerObservationBuffer;
+import org.pragmatica.consensus.net.WriteOutcome;
 import org.pragmatica.consensus.net.ClusterNetwork;
 import org.pragmatica.consensus.net.NetworkServiceMessage;
 import org.pragmatica.consensus.NodeId;
@@ -261,6 +262,17 @@ public interface ClusterSyncCollector {
     @Contract
     default void setDrainCommandHandler(Runnable handler) {}
 
+    /// #4715 — run each time this node has answered a ping of the leader with `SETTLED` and the transport took the frame. The drain waits
+    /// for it before it halts, so that the leader can have the report.
+    @Contract
+    default void setSettledAnsweredListener(Runnable listener) {}
+
+    /// #4715 — whether `nodeId` has said `SETTLED`. The answer outlives the eviction of the node from [#reportedStates], which
+    /// follows its halt at once; a later report of another state from the same id withdraws it.
+    default boolean reportedSettled(NodeId nodeId) {
+        return reportedStates().get(nodeId) == NodeReportedState.SETTLED;
+    }
+
     /// Observer for the leader's broadcast drain set (#2014). Invoked on every authoritative ping,
     /// an empty set included (absence is how a cancelled drain is noticed), on EVERY receiver and not only on the targets, so a follower
     /// learns of a planned departure while the leader is the only node that saw `DrainRequested`.
@@ -330,6 +342,17 @@ public interface ClusterSyncCollector {
     /// Invoked only for identified core senders whose term is not older than observed authority.
     @Contract
     default void setCorePingObserver(Runnable observer) {}
+
+    /// The departed workers this node neither pings nor answers (#4678). A worker keeps its instances while a core answers it, so an answer
+    /// after its committed departure would leave them running beside their replacements. Unconfigured collectors know no departed worker.
+    @Contract
+    default void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {}
+
+    /// Whether `peer` is a departed worker this node must stay silent to; see [#setDepartedWorkers]. The cause in its record decides alone: a
+    /// last report of `DRAINING` is no exception, because the refill counts on the worker's fence, which may end before its drain timer.
+    default boolean isDepartedWorker(NodeId peer) {
+        return false;
+    }
 
     /// Monotonic elapsed time since this node directly received a pong from the peer.
     /// Absence means no direct evidence; it is neither a health assertion nor an inferred death.
@@ -428,6 +451,10 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
 
     private final AtomicReference<Runnable> drainCommandHandler = new AtomicReference<>(() -> {});
 
+    private final AtomicReference<Runnable> settledAnsweredListener = new AtomicReference<>(() -> {});
+
+    private final Set<NodeId> settledSenders = ConcurrentHashMap.newKeySet();
+
     /// The holder the authoritative ping's drain view is offered to (#3413 P10b). Private until the assembly injects the node's one holder.
     private final AtomicReference<DrainViewHolder> drainViewHolder = new AtomicReference<>(DrainViewHolder.drainViewHolder());
 
@@ -446,6 +473,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     private final AtomicReference<Predicate<NodeId>> coreSender = new AtomicReference<>(_ -> false);
     private final AtomicReference<Predicate<NodeId>> authoritySender = new AtomicReference<>(_ -> false);
     private final AtomicReference<Predicate<NodeId>> ownGovernor = new AtomicReference<>(_ -> false);
+    private final AtomicReference<Predicate<NodeId>> departedWorkers = new AtomicReference<>(_ -> false);
 
     private final AtomicReference<Option<ClusterDirectory>> heldDirectory = new AtomicReference<>(Option.none());
 
@@ -722,14 +750,49 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
             acceptAuthoritativeView(ping);
         }
 
-        network.send(ping.sender(), buildPong(ping.observedDirectoryGeneration()));
+        answerUnlessDeparted(ping, authorized);
         if (authorized) {
             handleDrainCommand(ping);
         }
     }
 
+    /// #4678: a departed worker gets no pong. Its fence counts a core's pong as contact, so an answer would keep its instances running beside
+    /// their replacements.
+    @Contract
+    private void answerUnlessDeparted(ClusterSyncPing ping, boolean fromLeader) {
+        if (!isDepartedWorker(ping.sender())) {
+            answerPing(ping, fromLeader);
+        }
+    }
+
+    @Contract
+    private void answerPing(ClusterSyncPing ping, boolean fromLeader) {
+        var pong = buildPong(ping.observedDirectoryGeneration());
+        var sent = network.send(ping.sender(), pong);
+        // #4715: only the leader decides about this machine; a report another node took releases nothing.
+        if (fromLeader && NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
+            sent.onSuccess(this::settledAnswered);
+        }
+    }
+
+    private void settledAnswered(WriteOutcome outcome) {
+        if (outcome.isSent()) {
+            settledAnsweredListener.get().run();
+        }
+    }
+
+    private void recordSettled(ClusterSyncPong pong) {
+        if (NodeReportedState.SETTLED.name().equals(pong.lifecycleState())) {
+            settledSenders.add(pong.sender());
+        } else {
+            settledSenders.remove(pong.sender());
+        }
+    }
+
+    /// An admission probe is no core contact (#4678): a core sends it to a worker it has recorded as departed, so counting it would renew that
+    /// worker's fence for as long as the probes last.
     private void recordCoreReachability(ClusterSyncPing ping) {
-        if (coreSender.get().test(ping.sender())) {
+        if (!ping.isObservationProbe() && coreSender.get().test(ping.sender())) {
             corePingObserver.get().run();
         }
     }
@@ -935,6 +998,7 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
                   pong.observedEpochTerm(),
                   pong.observedEpochCounter());
         acceptObservation(pong.sender(), pong.observation());
+        recordSettled(pong);
         if (coreSender.get().test(pong.sender())) {
             corePingObserver.get().run();
         }
@@ -959,6 +1023,17 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
         communityReadiness.set(supplier);
 
         return org.pragmatica.lang.Unit.unit();
+    }
+
+    @Override
+    @Contract
+    public void setSettledAnsweredListener(Runnable listener) {
+        settledAnsweredListener.set(listener);
+    }
+
+    @Override
+    public boolean reportedSettled(NodeId nodeId) {
+        return settledSenders.contains(nodeId) || reportedStates().get(nodeId) == NodeReportedState.SETTLED;
     }
 
     @Override
@@ -1159,6 +1234,18 @@ class ClusterSyncCollectorImpl implements ClusterSyncCollector {
     @Contract
     public void setCorePingObserver(Runnable observer) {
         corePingObserver.set(observer);
+    }
+
+    @Override
+    @Contract
+    public void setDepartedWorkers(Predicate<NodeId> isDepartedWorker) {
+        departedWorkers.set(isDepartedWorker);
+    }
+
+    @Override
+    public boolean isDepartedWorker(NodeId peer) {
+        return departedWorkers.get()
+                              .test(peer);
     }
 
     @Override

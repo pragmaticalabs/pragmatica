@@ -21,6 +21,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -77,6 +78,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                           LeadershipGeneration leadershipGeneration,
                                           Object monitor,
                                           AtomicReference<OperatorWarningSink> warningSink,
+                                          AtomicReference<ClusterTopologyManager.OrderedDrains> orderedDrains,
                                           LongSupplier clock,
                                           TimeSpan ceiling,
                                           LongSupplier nanoClock,
@@ -170,6 +172,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                LeadershipGeneration.leadershipGeneration(),
                                                new Object(),
                                                new AtomicReference<>(OperatorWarningSink.logOnly()),
+                                               new AtomicReference<>(ClusterTopologyManager.OrderedDrains.NONE),
                                                clock,
                                                ceiling,
                                                nanoClock,
@@ -199,6 +202,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                leadershipGeneration,
                                                monitor,
                                                warningSink,
+                                               orderedDrains,
                                                clock,
                                                ceiling,
                                                nanoClock,
@@ -457,6 +461,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         return Unit.unit();
     }
 
+    @Override
+    public Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
+        orderedDrains.set(drains);
+
+        return Unit.unit();
+    }
+
     private List<NodeId> nextMissing(String binding, List<NodeId> missing) {
         if (missing.size() <= 32) return missing;
 
@@ -470,8 +481,21 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
 
     @Override
     public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role) {
+        return allocatedNodes(role, _ -> true);
+    }
+
+    @Override
+    public Map<NodeId, CapacityReservationPhase> allocatedNodes(String role, SourceName source) {
+        return allocatedNodes(role,
+                              value -> value.sourceName()
+                                            .equals(source.value()));
+    }
+
+    private Map<NodeId, CapacityReservationPhase> allocatedNodes(String role,
+                                                                 Predicate<CapacityReservationValue> included) {
         return reservations().entrySet()
                            .stream()
+                           .filter(entry -> included.test(entry.getValue()))
                            .filter(entry -> entry.getValue()
                                                  .intendedRole()
                                                  .equalsIgnoreCase(role))
@@ -1149,11 +1173,13 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                                                                                                               .isPresent()));
     }
 
-    /// The release of an OBSERVED reservation of a node the operator started. It records no instance, so there is nothing to read by id and #2146 does not
-    /// apply to it. A reservation with a provider binding is never released here.
+    /// The release of an OBSERVED reservation of a node the operator started, when [#releaseCleared] finds an external binding. The usual clear of such a node
+    /// goes through [#releaseExternal]; this path is taken when the node turned external after the clear's first read. It records no instance, so there is
+    /// nothing to read by id (#2146). A listing never releases it, an empty one included (#4478). A provider binding is never released here.
     private Promise<Unit> releaseExternalHold(NodeId node, SourceName source, String binding) {
-        return release(node,
-                       heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding())));
+        return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(value -> isExternalBinding(value.sourceBinding()))
+                              .fold(Promise::unitPromise,
+                                    reservation -> releaseExternal(node, reservation));
     }
 
     private Promise<Unit> release(NodeId node,
@@ -1258,20 +1284,15 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
         }
 
         var settled = instances.isEmpty()
-                      ? releaseEmpty(node, source, binding, instances)
+                      ? releaseUnlisted(node, source, binding, instances)
                       : observeBound(instances, source, binding);
 
         return settled.map(_ -> instances);
     }
 
-    private Promise<Unit> releaseEmpty(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
-        return isExternalBinding(binding)
-               ? releaseExternalHold(node, source, binding)
-               : releaseUnlisted(node, source, binding, listing);
-    }
-
     /// The labels list nothing for the node: its recorded instance is read by id, and the slot is returned only on an [AbsenceProof] (#2146).
-    /// A node that is listed is not asked about, and a reservation with no recorded instance cannot be proven gone: both are kept.
+    /// A node that is listed is not asked about, and a reservation with no recorded instance (an external node's among them) cannot be proven gone: both are
+    /// kept (#4478).
     private Promise<Unit> releaseUnlisted(NodeId node, SourceName source, String binding, List<InstanceInfo> listing) {
         return heldReservation(node, source, binding, CapacityReservationPhase.OBSERVED).filter(_ -> listing.isEmpty())
                               .flatMap(CapacityReservationValue::instanceId)
@@ -1311,6 +1332,19 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
     public Promise<List<InstanceInfo>> readInstancesForNode(NodeId node, SourceName source) {
         return reservationBinding(node, source).async()
                                  .flatMap(binding -> delegate.instancesForNode(node, source, binding));
+    }
+
+    @Override
+    public Option<RecordedInstance> recordedInstance(NodeId node) {
+        return records().reservation(node)
+                      .filter(value -> value.phase() == CapacityReservationPhase.OBSERVED)
+                      .flatMap(CapacityControlledLifecycle::recordedIn);
+    }
+
+    private static Option<RecordedInstance> recordedIn(CapacityReservationValue reservation) {
+        return reservation.instanceId()
+                          .map(id -> RecordedInstance.recordedInstance(id,
+                                                                       reservation.sourceBinding()));
     }
 
     @Override
@@ -1697,7 +1731,17 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                       CapacityReservationValue reservation,
                                       InstanceId instance) {
         return fenced(List.of(records().witness(ticket.node(), Option.some(reservation))),
-                      () -> ticket.issue(() -> delegate.terminateInstance(instance, source, binding)));
+                      () -> unlessDraining(ticket.node(),
+                                           () -> ticket.issue(() -> delegate.terminateInstance(instance, source, binding))));
+    }
+
+    /// #4761, C-RETIRE-AFTER-DRAIN am6: the one gate of every deletion of a node's machine. The two callers hold the only provider terminates
+    /// a running node has, so a new way to a deletion cannot miss it. Asked after the witness, as late as possible; a ticket is not spent on a hold.
+    private Promise<Unit> unlessDraining(NodeId node, Supplier<Promise<Unit>> terminate) {
+        return orderedDrains.get()
+                            .mayStillRun(node)
+               ? FenceFailure.DrainMayStillRun.drainMayStillRun(node).promise()
+               : terminate.get();
     }
 
     private Promise<Unit> terminateBound(NodeId node, SourceName source, String binding) {
@@ -1723,7 +1767,7 @@ public record CapacityControlledLifecycle(NodeLifecycleManager delegate,
                                           String binding,
                                           CapacityReservationValue reservation) {
         return fenced(List.of(records().witness(node, Option.some(reservation))),
-                      () -> delegate.terminateNode(node, source, binding));
+                      () -> unlessDraining(node, () -> delegate.terminateNode(node, source, binding)));
     }
 
     /// The port of C1 (see [FencePort]): submit a witness-only leader transaction, then, in its continuation, run `effect` only if the

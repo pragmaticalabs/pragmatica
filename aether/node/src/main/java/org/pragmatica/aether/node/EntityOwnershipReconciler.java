@@ -29,6 +29,7 @@ import org.pragmatica.aether.slice.kvstore.AetherKey.StreamPartitionOwnershipKey
 import org.pragmatica.aether.slice.kvstore.AetherValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.EntityKeyspaceRegistrationValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.StreamPartitionOwnershipValue;
+import org.pragmatica.aether.stream.replication.OwnershipChangeLog;
 import org.pragmatica.aether.stream.replication.PartitionKey;
 import org.pragmatica.aether.stream.replication.ReplicaPlacement;
 import org.pragmatica.aether.stream.replication.ReplicaPlacement.Placement;
@@ -39,6 +40,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValueRemove;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.Option;
@@ -356,15 +358,15 @@ public final class EntityOwnershipReconciler implements EntityKeyspaceRegistrar 
             committedKeyspaces = scanned;
             settling = advanceSettling(scanned, membersSupplier.get(), nanoClock.getAsLong());
             var arcs = entityArcs(scanned);
-            var commands = writer.writeOwnershipChanges(arcs);
+            var proposals = writer.proposeOwnershipChanges(arcs);
 
-            if (!commands.isEmpty()) {
+            if (!proposals.isEmpty()) {
                 LOG.info("Entity ownership: minting {} record(s) across {} declared arc(s)",
-                         commands.size(),
+                         proposals.size(),
                          arcs.size());
             }
 
-            applyBatch(commands, "ownership record(s)");
+            applyOwnershipBatch(proposals);
         } catch (RuntimeException e) {
             LOG.warn("Entity ownership reconcile tick failed: {} — retried next tick", e.toString(), e);
         }
@@ -756,15 +758,30 @@ public final class EntityOwnershipReconciler implements EntityKeyspaceRegistrar 
     /// next tick — and blocking a scheduler thread on a consensus round would stall every other periodic
     /// task. The failure is not silent: it is logged with the batch it lost.
     @Contract
+    private void applyOwnershipBatch(List<OwnershipChangeLog.Proposal> proposals) {
+        if (proposals.isEmpty()) {
+            return;
+        }
+
+        var commands = proposals.stream().map(OwnershipChangeLog.Proposal::command).toList();
+
+        OwnershipChangeLog.logged(applier.apply(commands),
+                                  proposals)
+                          .onFailure(cause -> batchFailed("ownership record(s)",
+                                                          commands.size(),
+                                                          cause));
+    }
+
     private void applyBatch(List<KVCommand<AetherKey>> commands, String what) {
         if (commands.isEmpty()) {
             return;
         }
 
-        applier.apply(commands)
-               .onFailure(cause -> LOG.warn("Entity {} batch of {} failed: {} — retried next tick",
-                                            what,
-                                            commands.size(),
-                                            cause.message()));
+        applier.apply(commands).onFailure(cause -> batchFailed(what, commands.size(), cause));
+    }
+
+    @Contract
+    private void batchFailed(String what, int count, Cause cause) {
+        LOG.warn("Entity {} batch of {} failed: {} — retried next tick", what, count, cause.message());
     }
 }

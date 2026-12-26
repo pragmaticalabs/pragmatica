@@ -28,6 +28,7 @@ import java.math.RoundingMode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -35,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -583,6 +585,26 @@ class SliceProcessorTest {
 
         assertThat(diagnostics).doesNotContain("would be dropped");
         assertThat(diagnostics).contains("Generated routes: UploadService");
+        // The one resource no parameter declares: a routed slice's factory provisions `[json]`, the manifest names it.
+        assertThat(Files.readString(classes.resolve(Path.of("upload", "UploadServiceFactory.java"))))
+            .contains("provide(JsonCodecSettings.class, \"json\")");
+        assertThat(Files.readString(classes.resolve(Path.of("META-INF", "slice", "UploadService.manifest"))))
+            .contains("json.settings.section=json");
+    }
+
+    /// #4724: packaging compares this record with the project files, so it names every file the processor read for the
+    /// slice, a file that was not there too; `resources.toml` was not looked up here.
+    @Test
+    void process_recordsTheFilesTheSliceWasGeneratedFrom(@TempDir Path classes) throws Exception {
+        compileWithRoutes(classes, "upload = \"PUT /files\"", "Promise<String> upload(String body);");
+
+        var routes = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(classes.resolve("upload/routes.toml")));
+
+        assertThat(Files.readAllLines(classes.resolve("META-INF/pragmatica/processor-inputs/upload.UploadService")))
+            .containsExactly(HexFormat.of().formatHex(routes) + " upload/routes.toml",
+                             "- upload/routes-base.toml",
+                             "- slice-deps.properties")
+            .inOrder();
     }
 
     /// F2: the same silent drop existed for every body that cannot carry parameters, not only `byte[]`.

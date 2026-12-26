@@ -91,9 +91,9 @@ aether_failover() {
     # cluster-B fleet died. coreutils `timeout` closes that class for EVERY CLI call site;
     # when it is not installed the invocation runs unbounded exactly as before.
     if command -v timeout >/dev/null 2>&1; then
-        timeout "$((timeout + 30))s" aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
+        AETHER_API_KEY="${API_KEY}" timeout "$((timeout + 30))s" aether -c "${MGMT_SCHEME}://${host_port}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
     else
-        aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
+        AETHER_API_KEY="${API_KEY}" aether -c "${MGMT_SCHEME}://${host_port}" "--request-timeout=${timeout}" ${cli_tls_flag} "$@"
     fi
 }
 
@@ -352,12 +352,14 @@ _proc_install_trap() {
     fi
     PROC_TRAP_OWNER="$me"
     pid="${BASHPID:-$(exec sh -c 'echo $PPID')}"
+    # bash 5 reports the PARENT's traps in a subshell until the subshell's first `trap` command, which forgets them (ignored
+    # signals stay, being inherited). Make one first, so that only the subshell's own traps count below.
+    [ "$me" = "$$" ] || trap - EXIT
     # A signal trap the caller already set is theirs and stays (the EXIT reap still covers a normal exit).
     [ -n "$(trap -p TERM)" ] || trap 'proc_reap_all; exit 143' TERM
     [ -n "$(trap -p INT)" ] || trap 'proc_reap_all; exit 130' INT
     [ -n "$(trap -p HUP)" ] || trap 'proc_reap_all; exit 129' HUP
-    # Chain a caller's EXIT trap only in the shell that set it: inside a subshell `trap -p` still reports the PARENT's traps,
-    # and running those again in the subshell would repeat the parent's cleanup.
+    # Chain a caller's EXIT trap only in the top shell: a subshell that took over the parent's would repeat its cleanup.
     [ "$me" = "$$" ] && prev=$(trap -p EXIT)
     if [ -n "$prev" ]; then
         eval "set -- ${prev}"
@@ -1044,7 +1046,7 @@ connectivity_preflight() {
     fi
 
     # --- Probe 2: the `aether` CLI against the SAME endpoint. ---
-    # Mirrors aether_failover's invocation (scheme, --api-key, --request-timeout,
+    # Mirrors aether_failover's invocation (scheme, AETHER_API_KEY, --request-timeout,
     # optional --tls-skip-verify) so the comparison is apples-to-apples. The CLI execs
     # `java`; if Local Network Privacy / a proxy / IPv6 blocks java from the cluster LAN,
     # this fails while curl above succeeds — exactly the signal we want to surface.
@@ -1059,7 +1061,7 @@ connectivity_preflight() {
             cli_tls_flag="--tls-skip-verify"
         fi
         # shellcheck disable=SC2086
-        if aether -c "${MGMT_SCHEME}://${host_port}" --api-key "${API_KEY}" \
+        if AETHER_API_KEY="${API_KEY}" aether -c "${MGMT_SCHEME}://${host_port}" \
                 "--request-timeout=${timeout}" ${cli_tls_flag} status >/dev/null 2>&1; then
             cli_ok=true
         fi

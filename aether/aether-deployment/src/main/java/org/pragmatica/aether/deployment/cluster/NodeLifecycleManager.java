@@ -42,8 +42,19 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
         return Map.of();
     }
 
+    /// [#allocatedNodes(String)] of one source (#2360). An allocation first met in a listing carries no role; it is answered for the blank
+    /// role only, because it may be a core.
+    default Map<NodeId, AetherValue.CapacityReservationPhase> allocatedNodes(String role, SourceName source) {
+        return Map.of();
+    }
+
     /// Where the lifecycle's operator events go (default: nowhere, the log line stands).
     default Unit setOperatorWarningSink(org.pragmatica.utility.warning.OperatorWarningSink sink) {
+        return Unit.unit();
+    }
+
+    /// #4761: the ordered drains the deletion of a node's machine waits for. Default: this lifecycle asks none.
+    default Unit setOrderedDrains(ClusterTopologyManager.OrderedDrains drains) {
         return Unit.unit();
     }
 
@@ -219,6 +230,19 @@ public interface NodeLifecycleManager extends ProviderLifecycle {
     /// observes nothing. Default: the same read, for a manager whose reads have no effects.
     default Promise<List<InstanceInfo>> readInstancesForNode(NodeId nodeId, SourceName source) {
         return instancesForNode(nodeId, source);
+    }
+
+    /// The instance the node's capacity reservation records, and the account (`binding`) the reservation was made in.
+    record RecordedInstance(String id, String binding) {
+        static RecordedInstance recordedInstance(String id, String binding) {
+            return new RecordedInstance(id, binding);
+        }
+    }
+
+    /// The instance recorded in the node's OBSERVED reservation (#2146: the operator's clear reads it, whatever id the operator attests). None without a
+    /// reservation, in any other phase, or when no instance was recorded. A read of committed state, never a provider call. Default: nothing recorded.
+    default Option<RecordedInstance> recordedInstance(NodeId nodeId) {
+        return Option.none();
     }
 
     /// Returns the capacity the node's CONFIRMED reservation holds, for an operator's clear. It asks the provider again (#2146): the slot is returned only when

@@ -52,6 +52,13 @@ final class AsyncJooqConnector implements JooqConnector {
                                                  PgAsyncConnectionFactory connectionFactory) {
         var dialect = JooqConnector.mapDialect(config.effectiveType(DatabaseConnectorConfig.Transport.ASYNC));
 
+        return asyncJooqConnector(config, connectionFactory, dialect);
+    }
+
+    /// The connector over any R2DBC connection factory.
+    static AsyncJooqConnector asyncJooqConnector(DatabaseConnectorConfig config,
+                                                 ConnectionFactory connectionFactory,
+                                                 SQLDialect dialect) {
         return new AsyncJooqConnector(config, connectionFactory, dialect);
     }
 
@@ -100,13 +107,6 @@ final class AsyncJooqConnector implements JooqConnector {
     }
 
     @Override
-    public Promise<Boolean> isHealthy() {
-        return operations.fetchOne(dsl().selectOne())
-                         .map(_ -> true)
-                         .recover(_ -> false);
-    }
-
-    @Override
     public Promise<Unit> stop() {
         if (connectionFactory instanceof PgAsyncConnectionFactory pgFactory) {
             return pgFactory.connectible()
@@ -137,10 +137,20 @@ final class AsyncJooqConnector implements JooqConnector {
 
     private <T> Promise<T> beginAndExecute(Connection conn, JooqConnector.TransactionCallback<T> callback) {
         return ReactiveOperations.fromVoidPublisher(conn.beginTransaction())
-                                 .flatMap(_ -> callback.execute(new TransactionalAsyncJooqConnector(config,
-                                                                                                    conn,
-                                                                                                    dialect)))
+                                 .flatMap(_ -> runCallback(callback,
+                                                           new TransactionalAsyncJooqConnector(config, conn, dialect)))
                                  .flatMap(result -> commitAndResolve(conn, result));
+    }
+
+    /// What the callback throws may quote a value it read, so it is mapped as a failed row read is.
+    private static <T> Promise<T> runCallback(JooqConnector.TransactionCallback<T> callback, JooqConnector connector) {
+        return Result.lift(AsyncJooqConnector::callbackFailure,
+                           () -> callback.execute(connector))
+                     .fold(Cause::promise, promise -> promise);
+    }
+
+    private static Cause callbackFailure(Throwable throwable) {
+        return toConnectorError(R2dbcError.fromException(throwable));
     }
 
     private static <T> Promise<T> commitAndResolve(Connection conn, T result) {
@@ -232,11 +242,6 @@ final class AsyncJooqConnector implements JooqConnector {
         @Override
         public <T> Promise<T> transactional(JooqConnector.TransactionCallback<T> callback) {
             return callback.execute(this);
-        }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
         }
 
         @Override

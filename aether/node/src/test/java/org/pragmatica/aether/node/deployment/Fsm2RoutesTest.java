@@ -73,6 +73,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// (`knownToken` at delivery), and the stamp read synchronously inside the KVStore dispatch (PR C obligation 1): driven by the **real**
 /// `processCommitted` across a snapshot, never by a rig. MT-02 (each registration), MT-03, MT-04.
 class Fsm2RoutesTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = NodeId.nodeId("core-1").unwrap();
     private static final NodeId PEER = NodeId.nodeId("core-2").unwrap();
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
@@ -162,7 +163,8 @@ class Fsm2RoutesTest {
             var raw = (KVStore) store;
 
             if (key instanceof AetherKey.DirectiveReceiptKey || key instanceof AetherKey.NodeRecordKey || key instanceof AetherKey.RingStateKey
-                || key instanceof AetherKey.AdmissionEpochKey) {
+                || key instanceof AetherKey.AdmissionEpochKey || !key.valueType().isInstance(value)) {
+                // The family tests send one harmless value under any key; the applier refuses a value of another type (#4546).
                 plantEffect(new KVCommand.Put(key, value));
                 return;
             }
@@ -472,7 +474,7 @@ class Fsm2RoutesTest {
             var version = ORDERS.version();
             var other = Version.version("2.0.0").unwrap();
 
-            rig.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(version, 3, 1));
+            rig.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(version, 3, 1, TARGET_OWNER));
             rig.remove(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()));
             rig.put(AetherKey.VersionRoutingKey.versionRoutingKey(ORDERS.base()), VersionRoutingValue.versionRoutingValue(version, other));
             rig.remove(AetherKey.VersionRoutingKey.versionRoutingKey(ORDERS.base()));

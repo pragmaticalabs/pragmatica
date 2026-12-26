@@ -130,8 +130,8 @@ public final class RouteShapeSelector {
                : allSpacersPresent(route.spacers(), pathElements);
     }
 
-    /// #755: a shape that carries a slot for every spacer is matched by POSITION. One that does not (a replicated
-    /// route entry, #1678) keeps the set-membership match, the only one its data supports.
+    /// #755: a shape that carries a slot for every spacer is matched by POSITION. One that does not (a [Route] built
+    /// from spacer names alone) keeps the set-membership match, the only one its data supports.
     private static boolean positional(RouteShape route) {
         return ! route.spacers()
                       .isEmpty() && route.spacerSlots()

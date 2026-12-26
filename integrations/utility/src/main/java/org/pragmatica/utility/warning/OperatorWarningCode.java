@@ -856,6 +856,15 @@ public enum OperatorWarningCode {
     /// it again when there is something to do. INFO, published only after a published held event for the subject (#752 mechanism). Raised by
     /// the leader that held it.
     AUTO_HEAL_SCALING_RESUMED("auto-heal-scaling-resumed", "deployment", WarningLevel.INFO, AUTO_HEAL_SCALING_HELD),
+    /// A worker the cluster created did not join within its source's `replacement_ceiling`, or disappeared before it joined, and neither did its one
+    /// replacement join (#2360). The slot is held: no further worker is created for it. A replacement that still exists is kept for inspection, and the slot
+    /// opens when it joins, when its instance is removed or when an operator clears it (with force while the instance runs); one that disappeared holds the
+    /// slot until an operator clears it or other workers fill the count. A change of the topology entry, its worker count included, or of the
+    /// configuration of the source opens either. Subject is the replacement; the message names both. Raised once per replacement and leader.
+    WORKER_NEVER_JOINED("worker-never-joined", "deployment", WarningLevel.WARNING),
+    /// The recovery of [#WORKER_NEVER_JOINED]: the replacement joined, is gone, was cleared by an operator, other workers filled the count, or its
+    /// topology entry or the configuration of its source changed, so it holds no slot (#2360).
+    WORKER_NEVER_JOINED_RESOLVED("worker-never-joined-resolved", "deployment", WarningLevel.INFO, WORKER_NEVER_JOINED),
     /// An upload was refused 429 because this node's `[app-http.upload] max_concurrent` was reached (#2410): the node is holding
     /// as many upload bodies as it allows. Subject is the node. Raised once, on the transition into saturation, per node, not
     /// per refused request; a refusal for one principal's own cap is a client error and raises nothing. Closed by
@@ -1368,12 +1377,56 @@ public enum OperatorWarningCode {
     /// the core has now handshaken and agrees on every label the cluster requires to agree, so the node goes on to sync. Raised only
     /// after the warning was, once per wait episode.
     CONSENSUS_QUORUM_COMPLETE("consensus-quorum-complete", "consensus", WarningLevel.INFO, CONSENSUS_QUORUM_INCOMPLETE),
-    /// A blueprint rollback puts the SliceTarget of a slice no blueprint owns back to the restored version (#4049). A past event with no
-    /// recovery, raised as the rollback is decided. Subject is the slice; the message names the version replaced and the version set.
-    ROLLBACK_OWNERLESS_TARGET("rollback-ownerless-target", "deployment", WarningLevel.INFO),
+    /// A resource that slices on this node have open failed three checks in a row (#3943), for example a database that died after the
+    /// slices loaded. Subject is the node and the section, `<node>/<section>`; the message names the type, the slices that use it and
+    /// the cause of the last failure. Only a section with `health = "required"` also takes the node out of `/health/ready`. Closed by
+    /// [#RESOURCE_HEALTHY].
+    /// Recovery action: repair what the cause names. The checks go on by themselves, so nothing has to be restarted.
+    RESOURCE_UNHEALTHY("resource-unhealthy", "resource", WarningLevel.WARNING),
+    /// The recovery of [#RESOURCE_UNHEALTHY], same subject (#3943): no resource of the section is unhealthy on this node any more. The
+    /// last one answered a check, or was released by the slices that used it; the message says which. INFO, published only after a
+    /// published warning for the subject.
+    RESOURCE_HEALTHY("resource-healthy", "resource", WarningLevel.INFO, RESOURCE_UNHEALTHY),
+    /// A committed stream configuration gets no stream catalog entry (#4470): its name is no stream address, it carries no incarnation, its shape is
+    /// not positive, another configuration of the same address has the entry, or a newer version wrote the stored definition. Raised by the leader,
+    /// once per leadership and reason. Subject is the stored configuration name. Closed by [#STREAM_CATALOG_ENTRY_ACCEPTED].
+    STREAM_CATALOG_ENTRY_REFUSED("stream-catalog-entry-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_CATALOG_ENTRY_REFUSED], same subject (#4470): nothing refuses the configuration any more, because it was changed or
+    /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
+    STREAM_CATALOG_ENTRY_ACCEPTED("stream-catalog-entry-accepted",
+                                  "stream-catalog",
+                                  WarningLevel.INFO,
+                                  STREAM_CATALOG_ENTRY_REFUSED),
+    /// The committed configuration of a stream asks for a change an existing stream cannot take (#4470), so its catalog entry keeps the earlier
+    /// settings. Raised by the leader, once per leadership while the difference lasts. Subject is the stored configuration name. Closed by
+    /// [#STREAM_SETTINGS_CHANGE_SETTLED].
+    STREAM_SETTINGS_CHANGE_REFUSED("stream-settings-change-refused", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_SETTINGS_CHANGE_REFUSED], same subject (#4470): the committed configuration asks for no refused change any more, or
+    /// is gone. Raised by the leader that raised the warning, in the same leadership: a cause that ends during a leader change gets no recovery.
+    STREAM_SETTINGS_CHANGE_SETTLED("stream-settings-change-settled",
+                                   "stream-catalog",
+                                   WarningLevel.INFO,
+                                   STREAM_SETTINGS_CHANGE_REFUSED),
+    /// The leader retired the catalog entry of a stream whose committed configuration is gone (#4470). INFO: a record of the end of the stream,
+    /// it opens no alarm. Subject is the stream address.
+    STREAM_DEFINITION_RETIRED("stream-definition-retired", "stream-catalog", WarningLevel.INFO),
+    /// The leader's writes to the stream catalog do not go through (#4470): the retry backoff reached its maximum. The retries go on. Raised by the
+    /// leader, once until the catalog is up to date again. Subject is the leader node. Closed by [#STREAM_CATALOG_WRITE_RESUMED].
+    STREAM_CATALOG_WRITE_STALLED("stream-catalog-write-stalled", "stream-catalog", WarningLevel.WARNING),
+    /// The recovery of [#STREAM_CATALOG_WRITE_STALLED], same subject (#4470): the catalog is up to date again. Raised by the leader that raised the
+    /// warning, in the same leadership: a stall that ends during a leader change gets no recovery.
+    STREAM_CATALOG_WRITE_RESUMED("stream-catalog-write-resumed",
+                                 "stream-catalog",
+                                 WarningLevel.INFO,
+                                 STREAM_CATALOG_WRITE_STALLED),
     /// A blueprint rollback left a slice of the restored version as it is, because another blueprint holds it now (#4049). A past event
     /// with no recovery, raised as the rollback is decided. Subject is the slice; the message names both blueprints.
     ROLLBACK_SLICE_TAKEN("rollback-slice-taken", "deployment", WarningLevel.INFO),
+    /// The start of a rolling update dropped the version of an earlier publish that had not taken the slice yet (#4395), because the rolling
+    /// update decides which version the slice runs. A past event with no recovery, raised once by the leader, which also logs the message at WARN.
+    /// Not raised when that publish was of the version being rolled out. Subject is the slice; the message names the dropped version, its
+    /// instances, the application and version that published it, both versions of the rolling update, and what to do.
+    ROLLOUT_DROPPED_TARGET("rollout-dropped-target", "deployment", WarningLevel.INFO),
     /// The recovery of [#ROUTE_UNPUBLISH_AWAIT_EXPIRED], same subject: the removal that outlived the bound has settled (success or failure).
     /// Published by the node that raised the warning, only after its published warning.
     ROUTE_UNPUBLISH_AWAIT_SETTLED("route-unpublish-await-settled",

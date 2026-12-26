@@ -453,8 +453,8 @@ public record Main(String[] args) {
 
     /// The node's cloud integration (#2058). No `[cloud]` section: none, deliberately (docker compose, forge, bare runs). A `[cloud]`
     /// section whose integration cannot be created REFUSES the boot: without it the leader cannot provision, replace or scale, and the
-    /// node used to log one line and run without it until the first incident. "Cannot be created" includes a factory THROWING on a
-    /// malformed provider setting (a non-numeric `ssh_key_ids`), lifted into the same refusal rather than an uncaught exception; and a
+    /// node used to log one line and run without it until the first incident. "Cannot be created" includes a provider
+    /// setting that is present and cannot be read (a non-numeric `ssh_key_ids`, #4548) and a factory that THROWS, lifted into the same refusal; and a
     /// docker section can be refused too: its provider rejects a `[backup] path` outside `/data` (the named-volume rule, #1968).
     private Option<EnvironmentIntegration> resolveEnvironment(Option<AetherConfig> aetherConfig) {
         return resolveCloudIntegration(aetherConfig.flatMap(config -> config.cloud()

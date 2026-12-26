@@ -22,6 +22,7 @@ import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,7 +70,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///     halt regardless.
 public final class DrainProcedure {
     private static final Logger log = LoggerFactory.getLogger(DrainProcedure.class);
-    private static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
+    /// The longest a production drain runs before it forces the exit.
+    public static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
     /// One instance, because [#coreAbsenceEndNanos] is compared and set by reference.
     private static final Option<Long> NO_CORE_ABSENCE = Option.none();
     /// The default hold answer: today's quiesced exit, until a source is bound.
@@ -122,6 +124,10 @@ public final class DrainProcedure {
     /// it is the hard backstop, so the push can never gate the halt beyond the grace window.
     private final AtomicBoolean trackerDrained = new AtomicBoolean(false);
     private final AtomicBoolean pushSettled = new AtomicBoolean(false);
+    /// Third condition of the quiesced exit (#4715): set at once, or, for a commanded drain with a [#settledReportWait], when the
+    /// `SETTLED` report has been answered to a ping or that wait has passed.
+    private final AtomicBoolean reportReleased = new AtomicBoolean(false);
+    private volatile Option<TimeSpan> settledReportWait = Option.none();
     /// The drain clock, captured by the single winning [#initiate] (#2034): monotonic for the deadline, wall clock for the
     /// event subject.
     private volatile long drainStartNanos;
@@ -325,8 +331,8 @@ public final class DrainProcedure {
     }
 
     private void startDrain(DrainReason reason) {
-        drainStartNanos = System.nanoTime();
-        drainStartMillis = System.currentTimeMillis();
+        drainStartNanos = Time.nanos();
+        drainStartMillis = Time.millis();
         initiatedReason.set(reason);
         episodePush.set(pushFor(reason));
         log.warn("DrainProcedure: DRAINING (reason={}) — closing tracker gate, configured grace={}ms",
@@ -344,7 +350,7 @@ public final class DrainProcedure {
     /// earlier one: its own window was longer, and the exit does not wait for it.
     private void endWithinCoreAbsenceGrace() {
         var grace = ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE;
-        var end = System.nanoTime() + grace.nanos();
+        var end = Time.nanos() + grace.nanos();
 
         if (state.get() != DrainState.DRAINING || !coreAbsenceEndNanos.compareAndSet(NO_CORE_ABSENCE, Option.some(end))) {
             return;
@@ -475,7 +481,28 @@ public final class DrainProcedure {
 
         pushSettled.set(true);
         pushSettledEmitter.accept(outcome);
+        awaitReportThenExit();
+    }
+
+    /// Makes a commanded drain stay up, once `SETTLED` is latched, until [#onSettledReportAnswered] or `wait` (#4715): whoever
+    /// deletes this machine learns that way that the drain has ended. Unset, the exit does not wait. A core-absence drain never
+    /// waits, as it has no one to tell.
+    @Contract
+    public void awaitSettledReport(TimeSpan wait) {
+        settledReportWait = Option.some(wait);
+    }
+
+    /// The `SETTLED` report has left this node.
+    @Contract
+    public void onSettledReportAnswered() {
+        reportReleased.set(true);
         maybeExit();
+    }
+
+    private void awaitReportThenExit() {
+        settledReportWait.filter(_ -> isCommandedDrain() && !isCoreAbsenceDrain())
+                         .onPresent(wait -> SharedScheduler.schedule(this::onSettledReportAnswered, wait))
+                         .onEmpty(this::onSettledReportAnswered);
     }
 
     /// Quiesced-fork exit: both the in-flight tracker AND the departure push must have settled, and the hold seam, read once
@@ -483,7 +510,7 @@ public final class DrainProcedure {
     /// the answer is not re-read, so only the grace fork exits. The grace-deadline fork bypasses this entirely (see
     /// [#onGraceExpired]).
     private void maybeExit() {
-        if (trackerDrained.get() && pushSettled.get() && holdAnswer.get() == HoldAnswer.NOT_HELD) {
+        if (trackerDrained.get() && pushSettled.get() && reportReleased.get() && holdAnswer.get() == HoldAnswer.NOT_HELD) {
             performExit();
         }
     }

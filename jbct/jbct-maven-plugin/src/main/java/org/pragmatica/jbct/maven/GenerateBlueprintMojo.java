@@ -53,6 +53,9 @@ public class GenerateBlueprintMojo extends AbstractMojo {
     @Parameter(defaultValue = "${project}", readonly = true, required = true)
     private MavenProject project;
 
+    @Parameter(defaultValue = "${session.allProjects}", readonly = true, required = true)
+    private List<MavenProject> allProjects;
+
     @Parameter(defaultValue = "${project.build.outputDirectory}", readonly = true)
     private File classesDirectory;
 
@@ -103,6 +106,7 @@ public class GenerateBlueprintMojo extends AbstractMojo {
             return;
         }
 
+        GeneratedCodeGate.requireCurrent(project, allProjects);
         var localManifests = loadLocalManifests();
         var dependencyManifests = loadDependencyManifests(localManifests);
 

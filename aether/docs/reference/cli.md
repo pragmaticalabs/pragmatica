@@ -52,7 +52,7 @@ Interactive CLI for managing Aether clusters.
 |--------|-------------|---------|
 | `-c, --connect, --endpoint <host:port>` | Node address to connect to | `AETHER_ENDPOINT`, else the active cluster context, else `localhost:8080` |
 | `--config <path>` | Path to aether.toml config file; a blank value is a usage error | |
-| `--api-key <key>` | API key for authenticated access | `AETHER_API_KEY` env, else the active context's `api_key_env` |
+| `--api-key <key>` | API key for authenticated access. A key that begins with `-` can be read as an option here (also in the `--api-key=<key>` form); `AETHER_API_KEY` takes any key | `AETHER_API_KEY` env, else the active context's `api_key_env` |
 | `-k, --tls-skip-verify` | Skip TLS certificate verification (insecure) | off |
 | `--request-timeout <seconds>` | Per-request timeout; `0` disables. At the start of a REPL session it holds for every line that does not give its own | 130 |
 | `--no-color` | No colour in help and usage errors (`NO_COLOR` does the same) | off |
@@ -101,6 +101,8 @@ aether --api-key mykey123 status
 export AETHER_API_KEY=mykey123
 aether status
 ```
+
+A command line the parser refuses is reported by the position of the refused argument or the name of the option; for example, a mistyped command prints `Unknown option or argument (argument 1).`, followed by a suggestion.
 
 The CLI will display user-friendly error messages for authentication and authorization failures:
 - `Authentication required` (401) — API key not provided
@@ -735,6 +737,8 @@ datasource.
 
 Unified deployment management. Supports immediate, canary, blue-green, and rolling strategies through a single command.
 
+**A plain publish has downtime.** `aether deploy` with no strategy flag does not keep the old version of a changed slice serving while the new one loads. See [What a plain publish does to traffic](../guides/deploy-guide.md#what-a-plain-publish-does-to-traffic).
+
 **Rollouts do not split traffic by percentage yet.** Canary, blue-green and rolling run the old and new versions side by side, and the new version does real work before any `promote`. See [What a rollout does to traffic](../guides/deploy-guide.md#what-a-rollout-does-to-traffic).
 
 ```bash
@@ -755,6 +759,9 @@ aether deploy <group:artifact:version> --rolling
 #   --error-rate <rate>      Max error rate threshold 0.0-1.0 (default: 0.01); stored, not evaluated
 #   --latency <ms>           Max latency threshold in ms (default: 500); stored, not evaluated
 #   --manual-approval        No effect: every promote is manual
+
+# Wait for the end of an immediate deployment
+aether deploy <group:artifact:version> --wait [--timeout <seconds>]   # default 300
 
 # List active deployments
 aether deploy list      # a deployment whose record cannot be read has the state UNREADABLE
@@ -780,9 +787,20 @@ aether deploy complete <deploymentId>
 | `<coords> --rolling` | Start rolling deployment |
 | `list` | List active deployments |
 | `status <id>` | Show deployment status |
-| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored |
+| `promote <id>` | Advance the recorded routing value; `--traffic` is ignored, with a warning |
 | `rollback <id>` | Rollback to previous version |
 | `complete <id>` | Finalize, keeping the new version |
+
+`--wait` applies to an immediate deployment. It polls the blueprint's deployment status and writes progress to stderr. After exit 1 or 7, `aether blueprints status <group:artifact:version>` shows the current state; after 1, fix the cause and deploy again; after 7 the deployment may still complete.
+
+| Exit code with `--wait` | Meaning |
+|-----------|---------|
+| `0` | The node reports the deployment as `DEPLOYED` |
+| `1` | The node recorded the deployment as failed or rolled back (the cause and the failing slices are printed), or the deploy response named no blueprint to poll |
+| `2` | Usage: `--timeout` without `--wait`, `--wait` with `--canary`, `--blue-green` or `--rolling` (every promote is manual), or `--wait` without coordinates, or a `--timeout` of 0 or less. Nothing is sent |
+| `7` | `--timeout` seconds passed first |
+
+A deploy request the cluster refuses exits as it does without `--wait`. A status poll that fails is retried until `--timeout`.
 
 A start, `promote`, `rollback` or `complete` that the cluster refuses (for example `409` because the deployment already ended, or because another command changed it first) writes nothing. The CLI sends each of these commands once and does not repeat a refused one; run `aether deploy list` before trying again. See [Refused deployment commands](management-api.md#refused-deployment-commands).
 
@@ -2609,8 +2627,10 @@ The management API refuses a drain or a shutdown of the current leader or of the
 > summary prints `Registry entry: KEPT` with the retry command — so the cluster stays
 > addressable while its VMs may still be billing. Just re-run the command. From a repo
 > checkout, `tools/cloud-reaper.sh --cluster <name>` (dry-run; add `--destroy` to delete)
-> is the label-driven safety net that finds resources no local state knows about. It covers Hetzner
-> only: on other providers, remove leftovers by hand.
+> is the label-driven safety net that finds resources no local state knows about. It selects only what
+> is labelled for that cluster and counts the unlabelled Aether resources it left alone;
+> `--include-unlabelled` lists and selects those too, and they may belong to another cluster. It covers
+> Hetzner only: on other providers, remove leftovers by hand.
 >
 > **The exit code is a retry signal (#587).** Non-zero means the registry entry was **kept** and a
 > re-run has work to do — and if the VMs were already deleted when it failed (the registry save
@@ -2645,7 +2665,13 @@ aether cluster apply <config-file> [--cluster <name>] [--dry-run]
 | Option | Description |
 |--------|-------------|
 | `--cluster <name>` | Target the named cluster instead of the active-context one, and rewrite the file's `[cluster].name` to `<name>` before applying — the same rewrite as `aether cluster bootstrap --cluster`, so a cluster bootstrapped under an override accepts its own TOML (`cluster.name` is immutable) |
-| `--dry-run` | Show planned changes without executing |
+| `--dry-run` | Ask the server what applying the file would do (`POST /api/v1/cluster/config-preview`); nothing is stored |
+
+The command prints what the server reports it did: the stored version, that there was nothing to change, or
+(with `--dry-run`) the planned changes and the version a real apply would store. An answer that does not say
+exits 1. A server without the preview route answers `--dry-run` with an error and stores nothing; a plain apply
+is carried out by such a server and the command then exits 1. With no configuration stored yet, the apply and its
+dry run go out as version 0.
 
 **`apply` actuates scale changes only.** It diffs the config
 file against what's stored and classifies every change: a role's worker/core count going up or

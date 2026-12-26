@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
+import org.pragmatica.lang.Cause;
+import org.pragmatica.lang.Functions.Fn2;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
@@ -24,6 +26,13 @@ public final class PersistenceAdder {
 
     private static final Pattern PG_CODEGEN_DEPENDENCY_PRESENT = Pattern.compile("<dependency>\\s*<groupId>[^<]*</groupId>\\s*<artifactId>pg-codegen</artifactId>");
 
+    private static final Pattern DATABASE_DEPENDENCY_PRESENT = Pattern.compile("<artifactId>resource-db-async</artifactId>");
+
+    private static final Pattern TERRA_SCHEMA_RESOURCE_PRESENT = Pattern.compile("<directory>" + TerraProject.DIRECTORY
+                                                                                + "</directory>");
+
+    private static final Fn2<Cause, String, String> NO_PLACE = Causes.forTwoValues("it has no place for an entry the project needs. Add this to %s and run the command again:\n%s");
+
     private static final Pattern DATABASE_SECTION_PRESENT = Pattern.compile("(?m)^\\s*\\[database(\\]|\\.)");
 
     private final Path projectDir;
@@ -31,6 +40,7 @@ public final class PersistenceAdder {
     private final String groupId;
     private final String artifactId;
     private final String persistencePackage;
+    private final Option<TerraProject> terra;
 
     private PersistenceAdder(Path projectDir,
                              String basePackage,
@@ -42,6 +52,7 @@ public final class PersistenceAdder {
         this.groupId = groupId;
         this.artifactId = artifactId;
         this.persistencePackage = persistencePackage;
+        this.terra = TerraProject.terraProject(projectDir);
     }
 
     /// Create a PersistenceAdder by reading the existing project configuration.
@@ -54,6 +65,22 @@ public final class PersistenceAdder {
         return ProjectConfig.projectConfig(projectDir).flatMap(config -> buildPersistenceAdder(projectDir,
                                                                                                packageOverride,
                                                                                                config));
+    }
+
+    /// The migrations directory: `src/main/resources/schema`, or `schema` of a Terra project's application files (#2793).
+    public Path schemaDirectory() {
+        return terra.map(TerraProject::schema)
+                    .or(() -> projectDir.resolve("src/main/resources/schema"));
+    }
+
+    /// The file with the database settings, beside the migrations' parent directory in both project kinds.
+    public Path resourcesFile() {
+        return terra.map(TerraProject::resources)
+                    .or(() -> projectDir.resolve("src/main/resources/resources.toml"));
+    }
+
+    public boolean isTerra() {
+        return terra.isPresent();
     }
 
     /// Add persistence support to the project.
@@ -107,7 +134,7 @@ public final class PersistenceAdder {
         try {
             var packagePath = persistencePackage.replace(".", "/");
             var srcMainJava = projectDir.resolve("src/main/java");
-            var schemaDir = projectDir.resolve("src/main/resources/schema");
+            var schemaDir = schemaDirectory();
 
             Files.createDirectories(srcMainJava.resolve(packagePath));
             Files.createDirectories(schemaDir);
@@ -121,7 +148,7 @@ public final class PersistenceAdder {
     private Result<List<Path>> createFiles() {
         var packagePath = persistencePackage.replace(".", "/");
         var srcMainJava = projectDir.resolve("src/main/java");
-        var schemaDir = projectDir.resolve("src/main/resources/schema");
+        var schemaDir = schemaDirectory();
         var interfacePath = srcMainJava.resolve(packagePath).resolve("SamplePersistence.java");
         var migrationPath = schemaDir.resolve("V001__initial.sql");
 
@@ -129,33 +156,50 @@ public final class PersistenceAdder {
                             ProjectFiles.writeNewFile(migrationPath, MIGRATION_TEMPLATE));
     }
 
+    /// All insertions are found before the pom is written, so a refusal leaves the project as it was.
     private Result<Unit> updatePom() {
         var pomPath = projectDir.resolve("pom.xml");
 
-        try {
-            var content = Files.readString(pomPath);
-            var updated = addAnnotationProcessor(content);
+        return Result.lift(() -> Files.readString(pomPath))
+                     .flatMap(content -> updatedPom(new PomEdit(content)).flatMap(pom -> writeWhenChanged(pomPath,
+                                                                                                          content,
+                                                                                                          pom.text())))
+                     .mapError(cause -> Causes.cause("Failed to update pom.xml: " + cause.message()));
+    }
 
-            updated = addPgCodegenDependency(updated);
-            if (!updated.equals(content)) {
-                Files.writeString(pomPath, updated);
-            }
+    private static Result<Unit> writeWhenChanged(Path pomPath, String content, String updated) {
+        return updated.equals(content)
+               ? Result.unitResult()
+               : Result.lift(() -> Files.writeString(pomPath, updated)).mapToUnit();
+    }
 
-            return Result.success(Unit.unit());
-        } catch (Exception e) {
-            return Causes.cause("Failed to update pom.xml: " + e.getMessage()).result();
-        }
+    private Result<PomEdit> updatedPom(PomEdit pom) {
+        return addAnnotationProcessor(pom).flatMap(this::addPgCodegenDependency)
+                                     .flatMap(updated -> isTerra()
+                                                         ? addDatabaseDependency(updated).flatMap(this::addTerraSchemaResource)
+                                                         : Result.success(updated));
+    }
+
+    /// An Aether pom without a place for an entry stays as it is: the entry may come from its parent pom. A Terra project packages
+    /// what its own pom names, so there the entry has to be added by hand (#2793).
+    private Result<PomEdit> placed(PomEdit pom, Option<PomEdit> edited, String element, String lines) {
+        return isTerra()
+               ? edited.toResult(NO_PLACE.apply(element, lines))
+               : Result.success(edited.or(pom));
     }
 
     /// Ensure src/main/resources/resources.toml declares a [database] section.
     /// Creates the file when absent, appends the section when present without one,
     /// and is a no-op when a [database] table already exists (idempotent).
     private Result<List<Path>> ensureDatabaseConfig(List<Path> createdFiles) {
-        var resourcesToml = projectDir.resolve("src/main/resources/resources.toml");
+        var resourcesToml = resourcesFile();
+        var databaseConfig = isTerra()
+                             ? TERRA_DATABASE_CONFIG_TEMPLATE
+                             : DATABASE_CONFIG_TEMPLATE;
 
         try {
             if (!Files.exists(resourcesToml)) {
-                Files.writeString(resourcesToml, DATABASE_CONFIG_TEMPLATE);
+                Files.writeString(resourcesToml, databaseConfig);
 
                 return Result.success(append(createdFiles, resourcesToml));
             }
@@ -166,7 +210,7 @@ public final class PersistenceAdder {
                 return Result.success(createdFiles);
             }
 
-            Files.writeString(resourcesToml, content + sectionSeparator(content) + DATABASE_CONFIG_TEMPLATE);
+            Files.writeString(resourcesToml, content + sectionSeparator(content) + databaseConfig);
 
             return Result.success(append(createdFiles, resourcesToml));
         } catch (Exception e) {
@@ -188,42 +232,41 @@ public final class PersistenceAdder {
                : "\n\n";
     }
 
-    private String addAnnotationProcessor(String pomContent) {
-        if (PG_CODEGEN_PATH_PRESENT.matcher(pomContent).find()) {
-            return pomContent;
-        }
-
-        var marker = "</annotationProcessorPaths>";
-
-        if (!pomContent.contains(marker)) {
-            return pomContent;
-        }
-
-        var insertion = PG_CODEGEN_PATH_FRAGMENT + "                ";
-
-        return pomContent.replace(marker, insertion + marker);
+    private Result<PomEdit> addAnnotationProcessor(PomEdit pom) {
+        return PG_CODEGEN_PATH_PRESENT.matcher(pom.text()).find()
+               ? Result.success(pom)
+               : placed(pom,
+                        pom.withProcessorPath(PG_CODEGEN_PATH_FRAGMENT),
+                        "<annotationProcessorPaths> of the maven-compiler-plugin",
+                        PG_CODEGEN_PATH_FRAGMENT);
     }
 
     /// Adds `pg-codegen` as a `provided` dependency. The generated persistence interface imports `@Query` from it, so without the
     /// dependency the project does not compile (#1998). It used to be skipped whenever `resource-api` was present, which a slice
     /// project always has.
-    private String addPgCodegenDependency(String pomContent) {
-        if (PG_CODEGEN_DEPENDENCY_PRESENT.matcher(pomContent).find()) {
-            return pomContent;
-        }
+    private Result<PomEdit> addPgCodegenDependency(PomEdit pom) {
+        return addDependency(pom, PG_CODEGEN_DEPENDENCY_PRESENT, PG_CODEGEN_DEPENDENCY_FRAGMENT);
+    }
 
-        var testing = "<!-- Testing -->";
+    /// Terra has no node that brings the database driver: the application packages it.
+    private Result<PomEdit> addDatabaseDependency(PomEdit pom) {
+        return addDependency(pom, DATABASE_DEPENDENCY_PRESENT, DATABASE_DEPENDENCY_FRAGMENT);
+    }
 
-        if (pomContent.contains(testing)) {
-            return pomContent.replace(testing, PG_CODEGEN_DEPENDENCY_FRAGMENT + testing);
-        }
+    private Result<PomEdit> addDependency(PomEdit pom, Pattern present, String lines) {
+        return pom.holds(present)
+               ? Result.success(pom)
+               : placed(pom, pom.withDependency(lines), "the project's <dependencies>", lines);
+    }
 
-        var end = "</dependencies>";
-        var at = pomContent.indexOf(end);
-
-        return at < 0
-               ? pomContent
-               : pomContent.substring(0, at) + PG_CODEGEN_DEPENDENCY_FRAGMENT + pomContent.substring(at);
+    /// Puts the migrations on the class path of the compiler, where pg-codegen checks the queries against them.
+    private Result<PomEdit> addTerraSchemaResource(PomEdit pom) {
+        return pom.holds(TERRA_SCHEMA_RESOURCE_PRESENT)
+               ? Result.success(pom)
+               : placed(pom,
+                        pom.withResource(DEFAULT_RESOURCE, TERRA_SCHEMA_RESOURCE),
+                        "the <resources> of the project's <build>",
+                        TERRA_SCHEMA_RESOURCE);
     }
 
     private String substituteVariables(String template) {
@@ -232,15 +275,15 @@ public final class PersistenceAdder {
 
     // POM fragments
     private static final String PG_CODEGEN_PATH_FRAGMENT = """
-                                    <path>
-                                        <groupId>org.pragmatica-lite.aether</groupId>
-                                        <artifactId>pg-codegen</artifactId>
-                                        <version>${aether.version}</version>
-                                    </path>
-    """;
+                                <path>
+                                    <groupId>org.pragmatica-lite.aether</groupId>
+                                    <artifactId>pg-codegen</artifactId>
+                                    <version>${aether.version}</version>
+                                </path>
+        """;
 
     private static final String PG_CODEGEN_DEPENDENCY_FRAGMENT = """
-                <!-- PostgreSQL Persistence (provided by Aether runtime) -->
+                <!-- PostgreSQL persistence: the query annotations, needed at compile time only -->
                 <dependency>
                     <groupId>org.pragmatica-lite.aether</groupId>
                     <artifactId>pg-codegen</artifactId>
@@ -248,7 +291,33 @@ public final class PersistenceAdder {
                     <scope>provided</scope>
                 </dependency>
 
-                """;
+        """;
+
+    private static final String DATABASE_DEPENDENCY_FRAGMENT = """
+                <!-- PostgreSQL driver, pool and migrations -->
+                <dependency>
+                    <groupId>org.pragmatica-lite.aether</groupId>
+                    <artifactId>resource-db-async</artifactId>
+                    <version>${aether.version}</version>
+                </dependency>
+
+        """;
+
+    private static final String DEFAULT_RESOURCE = """
+                    <resource>
+                        <directory>src/main/resources</directory>
+                    </resource>
+        """;
+
+    private static final String TERRA_SCHEMA_RESOURCE = """
+                    <!-- The queries are checked against the migrations at compile time -->
+                    <resource>
+                        <directory>src/main/terra</directory>
+                        <includes>
+                            <include>schema/**</include>
+                        </includes>
+                    </resource>
+        """;
 
     // File templates
     // The examples live in the doc comment, not in the body: the formatter flushes body line comments to column 0 and drops their blank
@@ -297,6 +366,16 @@ public final class PersistenceAdder {
         --     email     TEXT      NOT NULL UNIQUE,
         --     created   TIMESTAMPTZ NOT NULL DEFAULT now()
         -- );
+        """;
+
+    private static final String TERRA_DATABASE_CONFIG_TEMPLATE = """
+        # The database for @PgSql persistence: values for local development. An environment variable overrides each of them,
+        # for example TERRA_DATABASE__PASSWORD.
+        [database]
+        type = "POSTGRESQL"
+        async_url = "postgresql://localhost:5432/appdb"
+        username = "postgres"
+        password = "postgres"
         """;
 
     private static final String DATABASE_CONFIG_TEMPLATE = """

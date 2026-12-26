@@ -1,5 +1,6 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -89,7 +90,7 @@ class DHTCapacityEdgesTest {
         var node = dhtNode(LOCAL, memoryStorageEngine(gate, DhtPrefixAccounting.dhtPrefixAccounting(100L)), ring, DHTConfig.SINGLE_NODE);
         var response = new AtomicReference<PutResponse>();
 
-        node.handlePutRequest(new PutRequest("req", LOCAL, bytes("stream-segments/a"), new byte[10], 5L, 1L, 1L, 1L, DHTNode.NO_CHANGE),
+        node.handlePutRequest(new PutRequest("req", LOCAL, bytes("stream-segments/a"), new byte[10], writeVersionAt(5L), 1L, 1L, 1L, DHTNode.NO_CHANGE),
                               response::set);
 
         assertThat(response.get().success()).isFalse();
@@ -99,7 +100,7 @@ class DHTCapacityEdgesTest {
 
     @Test
     void aPutRequestWithoutTheRepairComponent_isAClientPut() {
-        var request = new PutRequest("req", LOCAL, bytes("k"), bytes("v"), 1L, 0L, 0L, 0L, DHTNode.NO_CHANGE);
+        var request = new PutRequest("req", LOCAL, bytes("k"), bytes("v"), writeVersionAt(1L), 0L, 0L, 0L, DHTNode.NO_CHANGE);
 
         assertThat(request.repair()).isFalse();
     }

@@ -47,9 +47,11 @@ class MojoPerRootTest {
                                               }
                                               """;
 
-    /// `lift` in a `domain` package (ARCH-02, fires in business only) and `return null` (RET-03, fires in both).
+    /// A framework import in a `domain` package (ARCH-01, fires in business only, test roots included) and `return null` (RET-03, fires in both).
     private static final String BOTH = """
                                        package org.acme.%s.domain.pricing;
+
+                                       import org.springframework.stereotype.Component;
 
                                        class %sBoth {
                                            Object run() {
@@ -61,7 +63,7 @@ class MojoPerRootTest {
                                        }
                                        """;
 
-    private static final String ARCH_02 = "[JBCT-ARCH-02]";
+    private static final String ARCH_01 = "[JBCT-ARCH-01]";
     private static final String RET_03 = "[JBCT-RET-03]";
 
     @TempDir
@@ -267,7 +269,7 @@ class MojoPerRootTest {
     @Test
     void lint_mainAndTestRootsOfDifferentModules_differInWhatFires() {
         attempt(lint(true));
-        var arch = linesWith(ARCH_02);
+        var arch = linesWith(ARCH_01);
         var ret = linesWith(RET_03);
 
         assertThat(anyContains(arch, sideFinding())).isTrue();
@@ -295,7 +297,7 @@ class MojoPerRootTest {
         assertThat(count(text, "mode=")).isEqualTo(1);
         assertThat(text).contains("mode=infrastructure (from ", "root=" + mainRoot)
                   .doesNotContain(File.separator + "side" + File.separator);
-        assertThat(linesWith(ARCH_02)).isEmpty();
+        assertThat(linesWith(ARCH_01)).isEmpty();
         assertThat(anyContains(linesWith(RET_03), mainFinding())).isTrue();
     }
 
@@ -309,17 +311,17 @@ class MojoPerRootTest {
         mojo.includeTests = true;
         attempt(mojo);
         assertThat(logs).anyMatch(line -> line.contains("mode=infrastructure (from -Djbct.mode)") && line.contains("root=" + sideTestRoot));
-        assertThat(linesWith(ARCH_02)).isEmpty();
+        assertThat(linesWith(ARCH_01)).isEmpty();
     }
 
     @Test
-    void lint_unknownModeInTheTestRootsToml_failsTheGoalNamingTheValue() throws Exception {
+    void lint_unknownModeInTheTestRootsToml_failsTheGoalNamingTheKey() throws Exception {
         Files.writeString(sideModule.resolve("jbct.toml"), "[lint]\nmode = \"strict\"\n");
         var outcome = attempt(lint(true));
 
         assertThat(outcome).isPresent();
         assertThat(outcome.get()).isInstanceOf(MojoExecutionException.class);
-        assertThat(outcome.get().getMessage()).contains("strict");
+        assertThat(outcome.get().getMessage()).contains("lint.mode", "got a string").doesNotContain("strict");
     }
 
     @Test
@@ -329,7 +331,7 @@ class MojoPerRootTest {
 
         assertThat(outcome).isPresent();
         assertThat(outcome.get()).isInstanceOf(MojoExecutionException.class);
-        assertThat(outcome.get().getMessage()).contains("strict");
+        assertThat(outcome.get().getMessage()).contains("lint.mode", "got a string").doesNotContain("strict");
     }
 
     @Test

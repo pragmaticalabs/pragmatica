@@ -21,6 +21,7 @@ import org.pragmatica.cluster.state.kvstore.KVCommand.Put;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.http.HttpStatus;
 import org.pragmatica.http.HttpStatusAware;
+import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.NullReturn;
 import org.pragmatica.lang.utils.Causes;
@@ -108,7 +109,7 @@ class ApiKeyWriteConflictTest {
 
         competing.add(() -> store(immediate));
         routes.handleRevokeKey(KEY_ID,
-                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, Option.some("test")))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()))
               .onSuccess(response -> assertThat(response.toString()).contains("status=REVOKED", "gracePeriodMs=0"));
@@ -123,7 +124,7 @@ class ApiKeyWriteConflictTest {
         store(key);
         competing.add(() -> store(key.withExpired()));
         routes.handleRevokeKey(KEY_ID,
-                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, Option.some("test")))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()))
               .onSuccess(response -> assertThat(response.toString()).contains("status=EXPIRED"));
@@ -135,7 +136,7 @@ class ApiKeyWriteConflictTest {
     void revoke_ofAnActiveKey_storesTheRevocationAndItsAudit() {
         store(active(-1));
         routes.handleRevokeKey(KEY_ID,
-                               new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "test"))
+                               new ApiKeyRoutes.RevokeKeyRequest(true, 0L, Option.some("test")))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()));
         assertThat(committed().status()).isEqualTo("REVOKED");
@@ -163,6 +164,7 @@ class ApiKeyWriteConflictTest {
               .onSuccess(response -> fail("the first answer was to be lost: " + response));
         var first = committed();
 
+        awaitClockPast(first.createdAt());
         routes.handleCreateKey(createRequest("new-hash"))
               .await()
               .onFailure(cause -> fail("the resent create failed: " + cause.message()))
@@ -179,9 +181,9 @@ class ApiKeyWriteConflictTest {
         assertConflict(routes.handleCreateKey(new ApiKeyRoutes.CreateKeyRequest(KEY_ID,
                                                                                 "hash",
                                                                                 0L,
-                                                                                "CREATED",
-                                                                                "test",
-                                                                                "ADMIN")));
+                                                                                Option.some("CREATED"),
+                                                                                Option.some("test"),
+                                                                                Option.some("ADMIN"))));
         assertThat(committed()).isEqualTo(existing);
         assertThat(audits()).isEmpty();
     }
@@ -210,6 +212,7 @@ class ApiKeyWriteConflictTest {
         routes.handleCreateKey(createRequest("new-hash"))
               .await()
               .onFailure(cause -> fail("creating a new key failed: " + cause.message()));
+        awaitClockPast(committed().createdAt());
         routes.handleCreateKey(createRequest("new-hash"))
               .await()
               .onFailure(cause -> fail("the resent create failed: " + cause.message()));
@@ -221,7 +224,7 @@ class ApiKeyWriteConflictTest {
         store(active(-1));
         competing.add(() -> store(active(-1).withRevoked(0)));
         routes.handleRevokeKey(KEY_ID,
-                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, Option.some("test")))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()));
         verify(node, never()).route(any());
@@ -234,7 +237,7 @@ class ApiKeyWriteConflictTest {
 
         store(existing);
         refuseWrites = true;
-        assertConflict(routes.handleRevokeKey(KEY_ID, new ApiKeyRoutes.RevokeKeyRequest(true, 0L, "test")));
+        assertConflict(routes.handleRevokeKey(KEY_ID, new ApiKeyRoutes.RevokeKeyRequest(true, 0L, Option.some("test"))));
         assertThat(committed()).isEqualTo(existing);
     }
 
@@ -243,7 +246,7 @@ class ApiKeyWriteConflictTest {
     void revoke_answersTheStoredGrace() {
         store(active(System.currentTimeMillis() - 1));
         routes.handleRevokeKey(KEY_ID,
-                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, "test"))
+                               new ApiKeyRoutes.RevokeKeyRequest(false, HOUR, Option.some("test")))
               .await()
               .onFailure(cause -> fail("revocation failed: " + cause.message()))
               .onSuccess(response -> assertThat(response.toString()).contains("gracePeriodMs=0"));
@@ -268,6 +271,14 @@ class ApiKeyWriteConflictTest {
         return Promise.success(results);
     }
 
+    /// A record takes its creation time from the clock in milliseconds: a create repeated within the same one builds the
+    /// stored record again and counts as a write, not as a resend (#4633).
+    private static void awaitClockPast(long millis) {
+        while (System.currentTimeMillis() <= millis) {
+            Thread.onSpinWait();
+        }
+    }
+
     private static void assertConflict(Promise<Object> answer) {
         answer.await()
               .onSuccess(response -> fail("the write was accepted: " + response))
@@ -275,7 +286,7 @@ class ApiKeyWriteConflictTest {
     }
 
     private static ApiKeyRoutes.CreateKeyRequest createRequest(String hash) {
-        return new ApiKeyRoutes.CreateKeyRequest(KEY_ID, hash, 0L, "CREATED", "test", "VIEWER");
+        return new ApiKeyRoutes.CreateKeyRequest(KEY_ID, hash, 0L, Option.some("CREATED"), Option.some("test"), Option.some("VIEWER"));
     }
 
     private static ApiKeyValue active(long expiresAt) {

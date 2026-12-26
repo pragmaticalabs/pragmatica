@@ -226,7 +226,7 @@ class BlueprintRemovalReplayTest {
         var h = deployed(1);
 
         assertThat(h.store.get(ORDERS_TARGET)
-                          .map(value -> ((SliceTargetValue) value).owningBlueprint())).isEqualTo(Option.some(Option.some(blueprintId(APP))));
+                          .map(value -> ((SliceTargetValue) value).owningBlueprint())).isEqualTo(Option.some(blueprintId(APP)));
     }
 
     // Red when: the replay removes a target at a value the delete did not see, or a moved target of a deleted blueprint is left for good.

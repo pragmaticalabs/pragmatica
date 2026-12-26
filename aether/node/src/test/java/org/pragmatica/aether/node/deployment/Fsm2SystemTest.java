@@ -33,6 +33,7 @@ import org.pragmatica.aether.node.AetherNode;
 import org.pragmatica.aether.node.LeaderDeactivation;
 import org.pragmatica.aether.slice.Slice;
 import org.pragmatica.aether.slice.SliceMethod;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DeploymentEngine;
@@ -43,6 +44,7 @@ import org.pragmatica.cluster.state.kvstore.KVStoreNotification.ValuePut;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.leader.LeaderNotification;
 import org.pragmatica.consensus.topology.ClusterStateNotification;
+import org.pragmatica.consensus.topology.ObserverResumedNotification;
 import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.hlc.HlcTimestamp;
 import org.pragmatica.testlogging.LogCapture;
@@ -65,6 +67,7 @@ import static org.awaitility.Awaitility.await;
 /// N-2), core membership (W-23), the worker's node half (F3), the stop (B13) and the seams (W-14, W-33 wired), and the stamp read inside the
 /// dispatch across a real snapshot (PR C obligation 1).
 class Fsm2SystemTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final Artifact ORDERS = Artifact.artifact("org.example:orders:1.0.0").unwrap();
     private static final Artifact PAYMENTS = Artifact.artifact("org.example:payments:1.0.0").unwrap();
     private static final int ROUNDS = 300;
@@ -133,6 +136,42 @@ class Fsm2SystemTest {
                 await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2)).until(() -> !activeNode(harness));
 
                 harness.wiring.activationDriver(() -> true).run();
+                harness.awaitThat(() -> activeNode(harness));
+            }
+        }
+
+        /// #2221: an observer publishes no ACTIVE edge. Its own signal asks for entry; no level-heal driver exists in this test.
+        @Test
+        void theObserverSignal_entersADormantNode_withoutTheLevelHeal() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
+
+                harness.awaitThat(() -> activeNode(harness));
+                assertThat(harness.count("QuorumEstablished", "applied", "node")).isEqualTo(1.0);
+            }
+        }
+
+        /// #2221: the signal is gated by the readiness condition of the level-heal; while it is false nothing enters.
+        @Test
+        void theObserverSignal_entersNothing_whileConsensusIsNotReady() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.consensusReady.set(false);
+                harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
+
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
+            }
+        }
+
+        /// #2221: behind a closed engine-marker guard the observer's entry is parked, and stepped when the guard opens.
+        @Test
+        void theObserverSignal_behindAClosedGuard_entersOnlyWhenTheGuardOpens() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false, false).assembled()) {
+                harness.router.route(ObserverResumedNotification.observerResumed(Fsm2Harness.SELF));
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> !activeNode(harness));
+
+                harness.markerCommitted.set(true);
+                harness.guard.evaluate();
+
                 harness.awaitThat(() -> activeNode(harness));
             }
         }
@@ -441,6 +480,90 @@ class Fsm2SystemTest {
                 harness.awaitThat(() -> stepped(harness, "cluster", "Deactivate") == 1);
             }
         }
+
+        /// #4509. Red when: the sample the poller delivered to the Dormant FSM, which dropped it, counts as delivered for the activation that follows,
+        /// so an unchanged view never reaches the active FSM.
+        @Test
+        void anActivation_receivesASample_whenTheViewIsTheOneTheDormantFsmDropped() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 1);
+                becomeLeader(harness);
+
+                poll(harness);
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 2);
+
+                poll(harness);
+                await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(10)).until(() -> stepped(harness, "cluster", "SeamsRefreshed") == 2);
+            }
+        }
+
+        /// #4509. Red when: a view that differed only while the `Rebuild` snapshot was read, and is back at the last delivered value by the next poll,
+        /// leaves the active FSM on the snapshot's value.
+        @Test
+        void anActivation_leavesTheSnapshotsView_whenTheViewReturnsToTheDeliveredOne() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false)) {
+                harness.memberSources.put(Fsm2Harness.PEER, "before");
+                harness.assembled();
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 1);
+
+                harness.memberSources.put(Fsm2Harness.PEER, "during");
+                becomeLeader(harness);
+                assertThat(peerSource(harness)).as("the snapshot's view").isEqualTo(Option.some("during"));
+
+                harness.memberSources.put(Fsm2Harness.PEER, "before");
+                poll(harness);
+                harness.awaitThat(() -> peerSource(harness).equals(Option.some("before")));
+            }
+        }
+
+        /// #4509. Red when: a node recorded as DEPARTED under an earlier leader still holds itself DEPARTED once it is the active leader. No sample and no
+        /// answer is delivered after the activation: a leader never receives its own ping.
+        @Test
+        void anActivation_countsTheLeaderItself_whenAnEarlierLeaderRecordedItAsDeparted() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.commitLeader();
+                harness.leaderPut(new AetherKey.NodeDepartureKey(Fsm2Harness.SELF),
+                                  new AetherValue.NodeDepartureValue(AetherValue.DepartureState.DEPARTED,
+                                                                     1L,
+                                                                     new AetherValue.ProcessIncarnation(1L, Fsm2Harness.SELF_TOKEN),
+                                                                     Option.some(AetherValue.DepartureCause.NODE_REMOVED),
+                                                                     1L));
+                harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
+                harness.awaitThat(() -> activeModel(harness).isPresent());
+
+                assertThat(activeModel(harness).map(model -> model.isDeparted(Fsm2Harness.SELF))).isEqualTo(Option.some(false));
+            }
+        }
+
+        /// #4509. Red when: the answer of a core reaches the FSM before a sample taken after the answer, so the core is joined under a view that is up
+        /// to one poll interval old and may not list it as ready.
+        @Test
+        void aCoreAnswer_reachesTheFsm_behindASampleTakenAfterIt() {
+            try (var harness = new Fsm2Harness(DeploymentEngine.FSM2, false).assembled()) {
+                harness.awaitThat(() -> stepped(harness, "cluster", "SeamsRefreshed") == 1);
+                becomeLeader(harness);
+
+                harness.memberSources.put(Fsm2Harness.PEER, "answered");
+                harness.system.onPresent(system -> system.onCoreAnswered(Fsm2Harness.PEER, 91L));
+                harness.awaitThat(() -> stepped(harness, "cluster", "CoreAnswered") == 1);
+
+                assertThat(peerSource(harness)).as("the view at the answer").isEqualTo(Option.some("answered"));
+            }
+        }
+
+        private static void becomeLeader(Fsm2Harness harness) {
+            harness.commitLeader();
+            harness.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
+            harness.awaitThat(() -> activeModel(harness).isPresent());
+        }
+
+        private static void poll(Fsm2Harness harness) {
+            harness.system.onPresent(system -> system.seamPoller().poll());
+        }
+
+        private static Option<String> peerSource(Fsm2Harness harness) {
+            return activeModel(harness).flatMap(model -> Option.option(model.seams().memberSource().get(Fsm2Harness.PEER)));
+        }
     }
 
     /// F3 (P3-D): a FSM2 worker runs the node half of the system over the replica feed (know `23ca0fd65f` D.2): the node FSM's routes, the quorum
@@ -457,7 +580,7 @@ class Fsm2SystemTest {
         }
 
         private static void target(Fsm2Harness worker, int instances) {
-            worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, instances));
+            worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), instances, instances, TARGET_OWNER));
         }
 
         /// The worker's record: the node routes, B2, B4, B5 and the stop drain are FSM2 targets; no cluster route, no leader toggle, no
@@ -501,7 +624,7 @@ class Fsm2SystemTest {
         void aWorker_entersOnThePassiveClientSwitch_andStepsOnlyItsOwnGoal() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
                 worker.commitLeader();
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
                 worker.wiring.passiveClientSwitch().run();
                 worker.awaitThat(() -> activeNode(worker));
                 worker.leaderPut(AetherKey.SliceDesiredKey.sliceDesiredKey(Fsm2Harness.PEER, ORDERS), desired());
@@ -551,7 +674,7 @@ class Fsm2SystemTest {
                 worker.commitLeader();
                 enterWorker(worker);
                 worker.router.route(LeaderNotification.leaderChange(Option.some(Fsm2Harness.SELF), true));
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
 
                 worker.awaitThat(() -> worker.count("TargetPut", "applied", "node") == 1.0);
                 assertThat(worker.registry.find("aether_deployment_fsm_step_seconds").tags("fsm", "cluster").timers()).as("no cluster step").isEmpty();
@@ -564,7 +687,7 @@ class Fsm2SystemTest {
         @Test
         void aReplayedInstall_isSteppedAsFacts_onAWorker() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
                 enterWorker(worker);
                 var installed = new HashMap<AetherKey, AetherValue>(worker.store.snapshot());
 
@@ -584,8 +707,8 @@ class Fsm2SystemTest {
         @Test
         void anInstallBelowTheEntryRevision_isSteppedAsTheAuthoritativeDiff_onAWorker() {
             try (var worker = new Fsm2Harness(DeploymentEngine.FSM2, true).assembled()) {
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
-                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 2));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
+                worker.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()), AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 2, 2, TARGET_OWNER));
                 enterWorker(worker);
                 var installed = new HashMap<AetherKey, AetherValue>(worker.store.snapshot());
 
@@ -674,7 +797,7 @@ class Fsm2SystemTest {
                 worker.awaitThat(() -> worker.count("DesiredPut", "applied", "node") == 1.0);
                 var targets = worker.count("TargetPut", "applied", "node");
 
-                worker.putWithoutSlot(AetherKey.SliceTargetKey.sliceTargetKey(PAYMENTS.base()), AetherValue.SliceTargetValue.sliceTargetValue(PAYMENTS.version(), 1, 1));
+                worker.putWithoutSlot(AetherKey.SliceTargetKey.sliceTargetKey(PAYMENTS.base()), AetherValue.SliceTargetValue.sliceTargetValue(PAYMENTS.version(), 1, 1, TARGET_OWNER));
 
                 worker.awaitThat(() -> worker.count("TargetPut", "dropped_revision", "node") == 1.0);
                 assertThat(worker.count("TargetPut", "applied", "node")).isEqualTo(targets);
@@ -1355,7 +1478,7 @@ class Fsm2SystemTest {
                 enterQuorum(harness);
 
                 harness.put(AetherKey.SliceTargetKey.sliceTargetKey(ORDERS.base()),
-                            AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                            AetherValue.SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
                 harness.leaderPut(AetherKey.SliceDesiredKey.sliceDesiredKey(Fsm2Harness.SELF, ORDERS),
                                   new AetherValue.SliceDesiredValue(AetherValue.SliceGoal.ACTIVE,
                                                                                                         new AetherValue.Generation(3L, 1L),

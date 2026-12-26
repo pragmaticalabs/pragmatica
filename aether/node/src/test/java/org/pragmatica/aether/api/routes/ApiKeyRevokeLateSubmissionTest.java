@@ -43,7 +43,7 @@ class ApiKeyRevokeLateSubmissionTest {
                                                                      -1L,
                                                                      0L,
                                                                      "ADMIN");
-    private static final RevokeKeyRequest NOW = new RevokeKeyRequest(true, 0L, "test");
+    private static final RevokeKeyRequest NOW = new RevokeKeyRequest(true, 0L, Option.some("test"));
 
     private final LateSubmissions cluster = new LateSubmissions();
     private final ApiKeyRoutes routes = ApiKeyRoutes.apiKeyRoutes(cluster::node, Map::of);
@@ -81,7 +81,7 @@ class ApiKeyRevokeLateSubmissionTest {
     void aRevocationOvertakenByAnotherOneThatEndsNoLater_isDoneWithoutASecondWrite() {
         cluster.overtakenBy(put(ACTIVE.withRevoked(0L)));
 
-        revoke(new RevokeKeyRequest(false, 60_000L, "test")).onFailure(cause -> fail(cause.message()));
+        revoke(new RevokeKeyRequest(false, 60_000L, Option.some("test"))).onFailure(cause -> fail(cause.message()));
 
         assertThat(cluster.writes).as("the refused submission only").hasSize(1);
         assertThat(held().isValidForAuth()).as("the key is not given a grace period it had lost").isFalse();
@@ -91,7 +91,7 @@ class ApiKeyRevokeLateSubmissionTest {
     void aRevocationOvertakenByTheExpiry_answersExpired_andTheExpiredKeyStays() {
         cluster.overtakenBy(put(ACTIVE.withExpired()));
 
-        var result = revoke(new RevokeKeyRequest(false, 60_000L, "test"));
+        var result = revoke(new RevokeKeyRequest(false, 60_000L, Option.some("test")));
 
         result.onFailure(cause -> fail(cause.message()))
               .onSuccess(response -> assertThat(response).hasFieldOrPropertyWithValue("status", "EXPIRED"));

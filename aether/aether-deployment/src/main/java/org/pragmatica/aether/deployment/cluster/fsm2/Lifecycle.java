@@ -4,18 +4,24 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import org.pragmatica.lang.Contract;
 import org.pragmatica.lang.Option;
+import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvPut;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Snapshot;
 import org.pragmatica.aether.deployment.membership.committed.Input;
 import org.pragmatica.aether.deployment.membership.committed.NodePhase;
+import org.pragmatica.aether.slice.kvstore.AetherKey.AppBlueprintKey;
+import org.pragmatica.aether.slice.kvstore.AetherValue.AppBlueprintValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DepartureCause;
 import org.pragmatica.aether.slice.kvstore.AetherValue.NodeDepartureValue;
+import org.pragmatica.aether.slice.kvstore.SliceOwnership;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.aether.deployment.cluster.fsm2.TimerId.Kind;
 import org.pragmatica.cluster.state.kvstore.LeaderValue;
@@ -27,7 +33,7 @@ public sealed interface Lifecycle {
     // -- Rebuild (C1) ----------------------------------------------------------------------------------------------
     /// Build every index from the committed mirror, once (R-3.3.1, R-7.3.1: the only full scan). `absentSince` and
     /// `announcementSeenAt` start **empty** (R-2.14c, R-2.15), `joined` starts **empty** (R-2.11, D-4 (ii): the seed never
-    /// supersedes a committed DEPARTED), `inherited` is seeded from the snapshot's non-STALE DEPARTED records (H-1), and
+    /// supersedes a committed DEPARTED) and then holds this node only, unless it is draining ([Liveness#joinSelf]), `inherited` is seeded from the snapshot's non-STALE DEPARTED records (H-1), and
     /// `incarnationStart` is taken from the monotonic clock. The `coreView` of the snapshot only starts the liveness clocks
     /// (R-2.11 (b)). Then schedule the two timers (NT-07) and the leader's quorum heartbeat (lane L7h) and queue the first reconcile; strays, intake re-drive and departed rows are
     /// handled by that reconcile. `inherit` seeds the family state from the committed rows (#3274, rule O); a family warning the rebuild
@@ -74,13 +80,17 @@ public sealed interface Lifecycle {
         m.leader = snapshot.leader();
         m.seams = snapshot.seams();
         snapshot.admissions().forEach((node, admission) -> m.admissions = m.admissions.put(node, admission));
-        snapshot.entries().forEach(entry -> Indexer.indexPut(m, ctx, entry.key(), entry.value()));
+        index(m, ctx, snapshot.entries());
         m.membership = m.membership.withLeader(snapshot.leader());
         Warnings.inherit(m, ctx);
+        Blueprints.warnRefusedApplies(m, ctx);
         m.inherited = inheritedAtRebuild(m);
+        Holds.atRebuild(m, ctx);
         m.announcementSeenAt = PMap.empty(m.scans);
         m.absentSince = PMap.empty(m.scans);
         Liveness.refresh(m, ctx);
+        Liveness.joinSelf(m, ctx);
+        logActivation(m, ctx);
         m.auditDue = true;
         schedule(m,
                  ctx,
@@ -102,6 +112,51 @@ public sealed interface Lifecycle {
         Reconcile.request(m, ctx);
 
         return Warnings.clean(m, ctx);
+    }
+
+    /// The blueprints come last: whether one may own its slices is read from the targets, the applies and the outcomes. All their records are
+    /// indexed before the first is admitted, and they are admitted in the order they were published, so the answer is that of the live publish
+    /// and not of the order they are read in.
+    private static ClusterModel index(ClusterModel m, Ctx ctx, List<KvPut> entries) {
+        entries.stream()
+               .filter(entry -> !(entry.key() instanceof AppBlueprintKey))
+               .forEach(entry -> Indexer.indexPut(m,
+                                                  ctx,
+                                                  entry.key(),
+                                                  entry.value()));
+        var blueprints = entries.stream()
+                                .map(KvPut::value)
+                                .filter(AppBlueprintValue.class::isInstance)
+                                .map(AppBlueprintValue.class::cast)
+                                .sorted(SliceOwnership.PUBLISH_ORDER)
+                                .toList();
+
+        blueprints.forEach(value -> Indexer.indexRefused(m,
+                                                         value.blueprint().id(),
+                                                         value));
+        blueprints.forEach(value -> Blueprints.admit(m,
+                                                     value.blueprint().id(),
+                                                     value));
+
+        return m;
+    }
+
+    /// #4509: the views an activation starts from, one line per `Rebuild`: a core that is counted but departed waits for its join.
+    @Contract
+    private static void logActivation(ClusterModel m, Ctx ctx) {
+        ctx.emit(new ClusterEffect.Log("cluster FSM activated, incarnation " + m.incarnation
+                                      + ": counted cores " + ids(m.seams.countedCores())
+                                      + ", ready " + m.seams.ready().map(Lifecycle::ids).or("unknown")
+                                      + ", departed " + ids(m.departed.toList())
+                                      + ", joined " + ids(m.joined.toList())));
+    }
+
+    private static String ids(Collection<NodeId> nodes) {
+        return nodes.stream()
+                    .map(NodeId::id)
+                    .sorted()
+                    .toList()
+                    .toString();
     }
 
     /// C17r (#2937): one synthesised removal input per id in local membership's current DEAD set, `NodeRemoved` for a core and

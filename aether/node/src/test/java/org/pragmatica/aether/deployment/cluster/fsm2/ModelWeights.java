@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.cluster.fsm2;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.RecordComponent;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+
 import org.pragmatica.lang.Option;
 
 
@@ -24,6 +26,17 @@ import org.pragmatica.lang.Option;
 /// (directly or in an [Option]), whose type is a collection. A path names it: `outbox`, `membership.state.records`.
 final class ModelWeights {
     private static final Set<Class<?>> COLLECTIONS = Set.of(PMap.class, PSet.class, Collection.class, Map.class);
+
+    /// The accessors of a record class, looked up once: the values are walked after every tick, element by element, and
+    /// `getRecordComponents` and `getAccessor` hand out fresh copies on every call.
+    private static final ClassValue<List<Method>> ACCESSORS = new ClassValue<>() {
+        @Override
+        protected List<Method> computeValue(Class<?> type) {
+            return Arrays.stream(type.getRecordComponents())
+                         .map(ModelWeights::opened)
+                         .toList();
+        }
+    };
 
     private ModelWeights() {}
 
@@ -42,11 +55,12 @@ final class ModelWeights {
         if (isCollection(raw)) {
             paths.add(path);
         } else if (raw == Option.class && type instanceof ParameterizedType option) {
-            declared(path, option.getActualTypeArguments()[0], open, paths);
+            declared(path, option.getActualTypeArguments() [0], open, paths);
         } else if (raw.isRecord() && open.add(raw)) {
             for (var component : raw.getRecordComponents()) {
                 declared(path + "." + component.getName(), component.getGenericType(), open, paths);
             }
+
             open.remove(raw);
         }
     }
@@ -67,8 +81,8 @@ final class ModelWeights {
         } else if (value instanceof Option<?> option) {
             option.onPresent(held -> measured(path, held, weights));
         } else if (value.getClass().isRecord()) {
-            for (var component : value.getClass().getRecordComponents()) {
-                measured(path + "." + component.getName(), read(component, value), weights);
+            for (var accessor : ACCESSORS.get(value.getClass())) {
+                measured(path + "." + accessor.getName(), read(accessor, value), weights);
             }
         }
     }
@@ -81,9 +95,7 @@ final class ModelWeights {
             case Map.Entry<?, ?> entry -> weight(entry.getValue());
             case Collection<?> held -> held.stream().mapToInt(element -> 1 + weight(element)).sum();
             case Option<?> option -> option.map(ModelWeights::weight).or(0);
-            case Record held -> Arrays.stream(held.getClass().getRecordComponents())
-                                      .mapToInt(component -> weight(read(component, held)))
-                                      .sum();
+            case Record held -> ACCESSORS.get(held.getClass()).stream().mapToInt(accessor -> weight(read(accessor, held))).sum();
             default -> 0;
         };
     }
@@ -115,16 +127,23 @@ final class ModelWeights {
         }
     }
 
-    private static Object read(RecordComponent component, Object owner) {
-        try {
-            var accessor = component.getAccessor();
+    private static Method opened(RecordComponent component) {
+        var accessor = component.getAccessor();
 
-            accessor.setAccessible(true);
+        accessor.setAccessible(true);
+
+        return accessor;
+    }
+
+    private static Object read(Method accessor, Object owner) {
+        try {
             var value = accessor.invoke(owner);
 
-            return value == null ? "" : value;
+            return value == null
+                   ? ""
+                   : value;
         } catch (ReflectiveOperationException e) {
-            throw new AssertionError(component + " is not readable", e);
+            throw new AssertionError(accessor + " is not readable", e);
         }
     }
 }

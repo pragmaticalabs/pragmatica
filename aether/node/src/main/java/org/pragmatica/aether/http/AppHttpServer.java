@@ -121,6 +121,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.pragmatica.aether.http.AppHttpServerAdapter.SecurityStatusMessage.securityStatusMessage;
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
 import static org.pragmatica.lang.Unit.unit;
 
 
@@ -1291,7 +1292,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         var method = request.method().name();
         var path = request.path();
 
-        log.trace("Received {} {} [{}]", method, path, requestId);
+        log.trace("Received {} {} [{}]", method, printedKey(path), requestId);
         var routeTable = context.currentRoutes();
         var normalizedPath = normalizePath(path);
 
@@ -1674,7 +1675,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         }
 
         if (declaredRouteStillLoading(method, request.path())) {
-            log.info("503 declared route loading: {} {} [{}]", method, request.path(), requestId);
+            log.info("503 declared route loading: {} {} [{}]", method, printedKey(request.path()), requestId);
             response.header("Retry-After", String.valueOf(RETRY_AFTER_SECONDS));
             sendProblem(response,
                         HttpStatus.SERVICE_UNAVAILABLE,
@@ -1685,10 +1686,10 @@ class AppHttpServerAdapter implements AppHttpServer {
             return;
         }
 
-        log.warn("No route found for {} {} [{}]", method, request.path(), requestId);
+        log.warn("No route found for {} {} [{}]", method, printedKey(request.path()), requestId);
         sendProblem(response,
                     HttpStatus.NOT_FOUND,
-                    "No route found for " + method + " " + request.path(),
+                    "No route found for " + method + " " + printedKey(request.path()),
                     request.path(),
                     requestId);
     }
@@ -1738,7 +1739,7 @@ class AppHttpServerAdapter implements AppHttpServer {
             log.info("503 route-not-ready ({}): {} {} [{}] routeReady={} registryHasRoute={} occurrence #{}",
                      reason,
                      method,
-                     path,
+                     printedKey(path),
                      requestId,
                      routeReady,
                      registryHasRoute,
@@ -1748,7 +1749,7 @@ class AppHttpServerAdapter implements AppHttpServer {
 
     @Contract
     private void recordRouteNotReadyRejection(String method, String path) {
-        requestObserver.onPresent(obs -> obs.recordRequest(method, path, "5xx", 0L));
+        requestObserver.onPresent(obs -> obs.recordRequest(method, printedKey(path), "5xx", 0L));
     }
 
     private record RoutingDecision(Artifact artifact, ActiveRouting activeRouting) {}
@@ -1838,7 +1839,7 @@ class AppHttpServerAdapter implements AppHttpServer {
     @Contract
     private void recordSecurityDenial(Cause cause, String path, String requestId, String method) {
         AuditLog.authFailure(requestId, cause.message(), method, path);
-        requestObserver.onPresent(obs -> obs.recordSecurityDenial(classifyDenialType(cause), method, path));
+        requestObserver.onPresent(obs -> obs.recordSecurityDenial(classifyDenialType(cause), method, printedKey(path)));
     }
 
     @Contract
@@ -1946,9 +1947,10 @@ class AppHttpServerAdapter implements AppHttpServer {
     }
 
     /// #1659 (v1670): the LONGEST matching remote prefix wins, the rule the hosting node applies to its local routes
-    /// (`HttpRoutePublisher.findLocalRoute`, #884). The forwarded request is served by that longest route and is not
-    /// re-authorized there, so authorizing it here by a shorter, broader route -- which `findFirst` over the
-    /// ascending registry picked -- let a PUBLIC parent admit requests its protected child would refuse.
+    /// (`HttpRoutePublisher.findLocalRoute`, #884). The forwarded request is served by that longest route, so judging it
+    /// here by a shorter, broader route -- which `findFirst` over the ascending registry picked -- let a PUBLIC parent
+    /// admit requests its protected child would refuse. The host re-authorizes the request but does not re-check its
+    /// ingest limits: the ones this route reports are the only ones applied (#4771).
     private Option<HttpRouteRegistry.RouteInfo> findMatchingRemoteRoute(List<HttpRouteRegistry.RouteInfo> remoteRoutes,
                                                                         String method,
                                                                         String normalizedPath) {
@@ -2318,7 +2320,7 @@ class AppHttpServerAdapter implements AppHttpServer {
         var routerOpt = local.flatMap(LocalResolution::router);
 
         if (routerOpt.isEmpty()) {
-            log.warn("No local router for forwarded request {} {} [{}]", method, path, request.requestId());
+            log.warn("No local router for forwarded request {} {} [{}]", method, printedKey(path), request.requestId());
             replySender.sendNotApplied(network, request, NotAppliedReason.ROUTE_NOT_FOUND);
 
             return;
@@ -2403,13 +2405,13 @@ class AppHttpServerAdapter implements AppHttpServer {
         var problem = ProblemDetail.problemDetail(statusAndMessage.clientCause(),
                                                   status,
                                                   statusAndMessage.clientMessage(),
-                                                  httpCtx.path(),
+                                                  printedKey(httpCtx.path()),
                                                   request.requestId());
 
         log.warn("[{}] Forwarded {} {} refused by this host's own authorization: {}",
                  request.requestId(),
                  method,
-                 httpCtx.path(),
+                 printedKey(httpCtx.path()),
                  cause.message());
         recordSecurityDenial(cause, httpCtx.path(), request.requestId(), method);
         replySender.sendAnswer(network, request, ser, problemResponseData(problem, refusalHeaders(status, cause)));
@@ -2589,7 +2591,7 @@ class AppHttpServerAdapter implements AppHttpServer {
                              String detail,
                              String instance,
                              String requestId) {
-        writeProblem(response, ProblemDetail.problemDetail(status, detail, instance, requestId), requestId);
+        writeProblem(response, ProblemDetail.problemDetail(status, detail, printedKey(instance), requestId), requestId);
     }
 
     /// A problem a [Cause] caused: its `type` is derived from that cause (#2791, one function, [ProblemDetail#problemDetail]).
@@ -2599,7 +2601,9 @@ class AppHttpServerAdapter implements AppHttpServer {
                              String detail,
                              String instance,
                              String requestId) {
-        writeProblem(response, ProblemDetail.problemDetail(cause, status, detail, instance, requestId), requestId);
+        writeProblem(response,
+                     ProblemDetail.problemDetail(cause, status, detail, printedKey(instance), requestId),
+                     requestId);
     }
 
     /// The one encoder of a problem for the app listener's own client; the forwarded answers use [#problemResponseData].

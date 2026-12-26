@@ -65,15 +65,17 @@ public sealed interface Handlers {
                                                                                 join.admission(),
                                                                                 false),
                                                                    ctx);
+            // #4509: the sample the answer carries is applied first, so the core is joined under the views that were current when it answered.
+            case ClusterInput.CoreAnswered answer -> Liveness.onAnswer(Lifecycle.onSeams(m, ctx, answer.seams()),
+                                                                       ctx,
+                                                                       answer.node(),
+                                                                       answer.token());
             case ClusterInput.WorkerJoin join -> Joins.onWorkerJoin(m, ctx, join);
             case ClusterInput.NodeRemoved gone -> DepartureFlow.onDeparture(m,
                                                                             ctx,
                                                                             gone.node(),
                                                                             DepartureCause.NODE_REMOVED);
-            case ClusterInput.WorkerLeave gone -> DepartureFlow.onDeparture(m,
-                                                                            ctx,
-                                                                            gone.node(),
-                                                                            DepartureCause.WORKER_LEAVE);
+            case ClusterInput.WorkerLeave gone -> DepartureFlow.onDeparture(m, ctx, gone.node(), gone.cause());
             // C-W1-GENESIS (#4268): a newly known boot token may be the last one genesis gate (d) waits for.
             case ClusterInput.ProcessKnown known -> MembershipSlice.attemptGenesis(Joins.onProcessKnown(m,
                                                                                                         ctx,

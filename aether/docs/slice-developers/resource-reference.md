@@ -210,6 +210,35 @@ for the mechanism. Every other resource type in this reference has no such fallb
 section is always a hard failure, either at this deploy-time pre-flight or, for pub-sub resources
 specifically, at slice activation.
 
+### Health Check (`health`)
+
+A node checks the resources its slices have open every 10 s. Three failed checks in a row make a resource unhealthy, one good
+answer makes it healthy again. The key `health` in the resource's own section says what an unhealthy resource does:
+
+```toml
+[database.main]
+health = "required"
+```
+
+| `health` | Effect while the resource is unhealthy |
+|---|---|
+| absent or `"warn"` | the warning `resource-unhealthy`, closed by `resource-healthy`; `/health/ready` shows the component `resources` as DEGRADED and still answers 200 |
+| `"required"` | the same warning, and `/health/ready` of this node answers 503 until the resource is healthy again |
+| anything else | the slice fails to load; the error names the key and the value |
+
+**Why `"required"` is not the default.** A database is usually shared, so when it dies it is unhealthy on every node at once.
+With `"required"`, one dead shared database takes every node out of the load balancer at the same time, together with the
+routes that never use it. Choose it only when a node without this resource can serve nothing useful.
+
+- **What is checked:** the SQL and jOOQ database connectors. Other types report `NOT_CHECKED`, and `"required"` on such a type
+  fails the load, because nothing would ever check it.
+- **A shared pool** is checked once per node, and it is required if the section of one of its users says so.
+- **How it is checked:** over a short connection of its own, not through the pool, so a fully leased pool is not reported as a
+  dead database. For the same reason a pool that leaks its connections is not found this way. The JDBC connectors ask the
+  driver (`Connection.isValid`) rather than run a query such as `SELECT 1`.
+- **What it never changes:** the node's cluster state, membership, placement and `/health/live`. No slice is moved or restarted
+  because a resource is unhealthy.
+
 ### Secret Handling
 
 String values containing `${secrets:path/to/secret}` are resolved eagerly at load time by
@@ -564,7 +593,6 @@ connections on each node.
 | `update(sql, params...)` | `Promise<Integer>` | Affected row count |
 | `batch(sql, paramsList)` | `Promise<int[]>` | Batch update counts |
 | `transactional(callback)` | `Promise<T>` | Auto-commit/rollback |
-| `isHealthy()` | `Promise<Boolean>` | Health check |
 
 ### Documents on Postgres (`json` / `jsonb`)
 
@@ -624,7 +652,9 @@ A failure keeps what the database reported:
 - `sqlState()` returns the server's SQLSTATE (`Option<String>`) on `ConstraintViolation`, `QueryFailed`, `ConnectionFailed` and `TransactionRolledBack`.
 - Whether a retry may help is the type, never the message: `ConnectionFailed`, `TimedOut`, `TransactionRolledBack` and `PoolExhausted` are `Cause.Transient`, so `retry_on = "TRANSIENT"` retries them and leaves a `ConstraintViolation` alone. The SQLSTATE mapping: class `23` is a `ConstraintViolation`; class `40` a `TransactionRolledBack`; `08001/08003/08004/08006`, `57P01-57P03` and class `53` a `ConnectionFailed`; `08007` (transaction resolution unknown), `08P01` and `57014` (cancelled) are never retried.
 - A cause that is already typed reaches the caller unchanged: a `RowDecodeError.RowDecode` from a generated row mapper, a `ResultNotFound`, or a failure your transaction callback returns. No connector reduces a cause to its message.
+- A row which the row mapper, or the record's factory, rejects is a row that cannot be decoded: the failure is a `RowDecodeError.RowRejected` carrying your cause, and a client is answered `Database query failed`. A caller who wants a business answer maps it after the query.
 - `DatabaseFailure` carries the original `Throwable` of a failure no variant describes; it is never built from a message.
+- On the jOOQ connectors a statement or transaction failure which the driver did not report (a converter, a row read, a record conversion, whatever a transaction callback itself throws) keeps only its class and SQLSTATE: it is classified by that SQLSTATE, else a `QueryFailed`, and has no source. A failure the driver reports (syntax, constraint, connection, pool, timeout) keeps its text. This does not cover a function which throws inside a continuation the callback attaches (`.map` and the like): that breaks the contract that supplied functions are total, so the runtime logs the exception with its text at ERROR, and the returned failure's `message()` and cause carry the text (its client text does not).
 
 Each connector family keeps its own error types (no second mapping into `DatabaseConnectorError`), but whether a SQLSTATE is worth a retry is one decision, `org.pragmatica.lang.utils.SqlStates`, called by `DatabaseConnectorError.fromSqlState` (JDBC, jOOQ), whatever type a connector returns. postgres-async (`async_url`) surfaces its driver's `SqlError` (`SqlError.ServerError` with `response().code()` as the SQLSTATE; its transience comes from the same `SqlStates`); R2DBC surfaces `R2dbcError`.
 

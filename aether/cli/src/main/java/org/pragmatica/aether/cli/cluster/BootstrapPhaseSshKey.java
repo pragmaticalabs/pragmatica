@@ -9,6 +9,7 @@ import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 
+import org.pragmatica.aether.cli.CliEnvironment;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.cli.cluster.ClusterBootstrapOrchestrator.BootstrapContext;
 import org.pragmatica.aether.config.cluster.CloudProviderName;
@@ -208,7 +209,7 @@ public sealed interface BootstrapPhaseSshKey {
     }
 
     private static Result<HetznerClient> defaultHetznerClientForSource(SourceProfile source) {
-        var token = source.credentials().or(System.getenv("HCLOUD_TOKEN"));
+        var token = source.credentials().or(CliEnvironment.variableOrNull("HCLOUD_TOKEN"));
 
         if (token == null || token.isBlank()) {
             return HetznerCredentialsMissing.INSTANCE.result();

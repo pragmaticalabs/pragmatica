@@ -196,6 +196,16 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.TERMINATION_RETIREMENT_RESOLVED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.TERMINATION_RETIREMENT_OVERDUE);
     }
 
+    /// #4395: the dropped version is a past event that nothing recovers, so it is an INFO that opens no alarm; the leader logs its
+    /// message at WARN besides.
+    @Test
+    void rolloutDroppedTarget_isAnInfoEventWithoutARecovery() {
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.code()).isEqualTo("rollout-dropped-target");
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.subsystem()).isEqualTo("deployment");
+        assertThat(OperatorWarningCode.ROLLOUT_DROPPED_TARGET.recoveryOf()).isEqualTo(Option.none());
+    }
+
     /// #2981 step 5: the lease and clock codes are operator-visible literals, each WARNING closed by an INFO recovery; the
     /// truncation codes split by outcome (refused WARNING with recovery, retracted INFO). A change would orphan open alerts or silence the lease signal.
     @Test
@@ -276,6 +286,17 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.INSTANCE_REAP_HELD.code()).isEqualTo("instance-reap-held");
         assertThat(OperatorWarningCode.INSTANCE_REAP_RELEASED.code()).isEqualTo("instance-reap-released");
         assertThat(OperatorWarningCode.INSTANCE_REAP_HELD.level()).isEqualTo(WarningLevel.WARNING);
+    }
+
+    /// #2360: a kept worker that never joined is a WARNING with an INFO recovery for the same subject.
+    @Test
+    void workerNeverJoined_isClosedByAnInfoRecovery() {
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.recoveryOf()
+                                                                  .unwrap()).isEqualTo(OperatorWarningCode.WORKER_NEVER_JOINED);
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED.code()).isEqualTo("worker-never-joined");
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED_RESOLVED.code()).isEqualTo("worker-never-joined-resolved");
+        assertThat(OperatorWarningCode.WORKER_NEVER_JOINED.level()).isEqualTo(WarningLevel.WARNING);
     }
 
     /// The FSM2 list may only shrink, as the list above: a listed code that has gained a recovery (or been removed, or
@@ -752,5 +773,35 @@ class OperatorWarningCodeTest {
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.level()).isEqualTo(WarningLevel.INFO);
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.subsystem()).isEqualTo("deployment");
         assertThat(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_SETTLED.recoveryOf().unwrap()).isEqualTo(OperatorWarningCode.ROUTE_UNPUBLISH_AWAIT_EXPIRED);
+    }
+
+    /// #4470: the literals are alert keys. The two refusals are WARNING, each closed by an INFO recovery; the retirement is a record and closes nothing.
+    @Test
+    void streamCatalog_refusalsAreWarningsWithARecovery_andARetirementIsAnInfoRecord() {
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.code()).isEqualTo("stream-catalog-entry-accepted");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_ACCEPTED.recoveryOf()).isEqualTo(Option.some(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED));
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.code()).isEqualTo("stream-settings-change-settled");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_SETTLED.recoveryOf()).isEqualTo(Option.some(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED));
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.code()).isEqualTo("stream-catalog-entry-refused");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_ENTRY_REFUSED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.code()).isEqualTo("stream-settings-change-refused");
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_SETTINGS_CHANGE_REFUSED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.code()).isEqualTo("stream-definition-retired");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_DEFINITION_RETIRED.recoveryOf().isEmpty()).isTrue();
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.code()).isEqualTo("stream-catalog-write-stalled");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.level()).isEqualTo(WarningLevel.WARNING);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.code()).isEqualTo("stream-catalog-write-resumed");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.level()).isEqualTo(WarningLevel.INFO);
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.subsystem()).isEqualTo("stream-catalog");
+        assertThat(OperatorWarningCode.STREAM_CATALOG_WRITE_RESUMED.recoveryOf()).isEqualTo(Option.some(OperatorWarningCode.STREAM_CATALOG_WRITE_STALLED));
     }
 }

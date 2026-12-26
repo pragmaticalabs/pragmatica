@@ -4,7 +4,6 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.wiring;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -20,16 +19,21 @@ import org.pragmatica.aether.deployment.node.machine.NodeFsmConfig;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmEffect;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmInput;
 import org.pragmatica.aether.deployment.node.machine.NodeFsmTimings;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
+import org.pragmatica.aether.slice.kvstore.AetherKey.BlueprintStreamBindingsKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceDesiredKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue;
+import org.pragmatica.aether.slice.kvstore.AetherValue.BlueprintStreamBindingsValue.NamedAddress;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceDesiredValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceGoal;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedState;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceObservedValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.SliceTargetValue;
+import org.pragmatica.aether.slice.resource.ResourceAddress;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.cluster.state.kvstore.KVStoreNotification;
 import org.pragmatica.consensus.net.BootTokens;
@@ -37,7 +41,6 @@ import org.pragmatica.consensus.rabia.SubmissionIds;
 import org.pragmatica.lang.Option;
 import org.pragmatica.messaging.MessageRouter;
 
-import static org.awaitility.Awaitility.await;
 import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 
 /// A node FSM interpreter assembled the way PR C will assemble it, from the production pieces: the real `NodeFsm`, `Submitter`,
@@ -45,6 +48,7 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 /// manual clock and a scriptable local runtime. The KV routes below do what `Fsm2Routes` will do (PR C): stamp the notification with
 /// `(revision, replay)` and deliver it to the interpreter, own-node filter included.
 final class NodeRig implements AutoCloseable {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     final ManualTimerService clock = new ManualTimerService();
     /// The node's only source of submission ids. A test that needs a stamp above the node's last id takes it here: ids of two sources minted
     /// in one millisecond have no order.
@@ -63,6 +67,8 @@ final class NodeRig implements AutoCloseable {
     final NodeFsmTimings timings;
     final NodeFsmInterpreter interpreter;
     private final AtomicInteger barrier = new AtomicInteger();
+    private final RigMailbox mailbox;
+    private final AtomicInteger settlements = new AtomicInteger();
     volatile long wall = 1_760_000_100_000L;
     /// What the slice store reports loaded at a snapshot; a test that re-enters the node over slices its first incarnation loaded sets it.
     volatile Set<Artifact> loaded = Set.of();
@@ -70,6 +76,8 @@ final class NodeRig implements AutoCloseable {
     volatile RuntimeException snapshotFault;
     /// #3886 M2: the next effect handed to the sink throws, once: the step that produced it has already committed its state, the rest of its effects are dropped.
     private final AtomicBoolean failNextSink = new AtomicBoolean();
+    /// Arms `failNextSink` when the consumer takes this input (empty: none). Naming the input keeps any other one from taking the fault (#4655).
+    private volatile String failSinkOf = "";
 
     NodeRig() {
         this(NodeFsmTimings.nodeFsmTimings());
@@ -108,9 +116,11 @@ final class NodeRig implements AutoCloseable {
                                                                                          submitter,
                                                                                          KvSnapshotter.kvSnapshotter(store),
                                                                                          () -> {
+                                                                                             var fault = snapshotFault;
+
                                                                                              snapshots.incrementAndGet();
-                                                                                             if (snapshotFault != null) {
-                                                                                                 throw snapshotFault;
+                                                                                             if (fault != null) {
+                                                                                                 throw fault;
                                                                                              }
                                                                                              return loaded;
                                                                                          },
@@ -123,11 +133,14 @@ final class NodeRig implements AutoCloseable {
                                                                                          selfReady::incrementAndGet,
                                                                                          (_, input, _) -> {
                                                                                              stepThreads.add(Thread.currentThread().getName());
+                                                                                             var held = gate;
+
                                                                                              stepped.add(input);
-                                                                                             holdAtGate();
+                                                                                             holdAt(held);
                                                                                          }),
                                                                   FsmRuntime.STOP_WAIT_MS,
                                                                   replayRule);
+        mailbox = RigMailbox.rigMailbox(interpreter, this::armFaults, this::handled, this::outcomesHandled);
         routes();
         applier.commitLeader(LEADER);
 
@@ -147,18 +160,35 @@ final class NodeRig implements AutoCloseable {
         sunk.add(effect);
     }
 
-    /// #3886 M2: the next effect of the next step throws in the sink, after the step committed its state.
-    NodeRig failNextSink() {
-        failNextSink.set(true);
+    /// #3886 M2: the first effect the sink receives from the step of the next `input` the consumer takes throws (arm it before the input that leads to it).
+    NodeRig failSinkOf(String input) {
+        failSinkOf = input;
 
         return this;
     }
 
-    private void holdAtGate() {
-        var held = gate;
+    private void armFaults(Object input) {
+        if (input.getClass().getSimpleName().equals(failSinkOf)) {
+            failSinkOf = "";
+            failNextSink.set(true);
+        }
+    }
 
+    private void handled(Object input) {
+        if (input instanceof NodeFsmInput.WriteSettled) {
+            settlements.incrementAndGet();
+        }
+    }
+
+    /// One `WriteSettled` per answered submission, and no local op outcome still on a thread of its own.
+    private boolean outcomesHandled() {
+        return settlements.get() >= cluster.answered(true).size() && localOps.inFlight.get() == 0;
+    }
+
+    /// `held` is read before the input is recorded: a test that has seen the record may set the next gate at once.
+    private void holdAt(CountDownLatch held) {
         if (held != null) {
-            await().atMost(Duration.ofSeconds(10)).until(() -> held.getCount() == 0);
+            RigMailbox.await("the gate opens", () -> held.getCount() == 0);
         }
     }
 
@@ -204,8 +234,18 @@ final class NodeRig implements AutoCloseable {
     }
 
     // -- scenario steps ------------------------------------------------------------------------------------------------
+    /// The bindings the publish of the owner commits: a stream alias of an owned slice has an address only through them.
+    NodeRig ownerBinds(String alias) {
+        var address = ResourceAddress.resourceAddress("owner", alias, "1.0.0").unwrap();
+
+        applier.put(new BlueprintStreamBindingsKey(TARGET_OWNER),
+                    BlueprintStreamBindingsValue.blueprintStreamBindingsValue(List.of(NamedAddress.namedAddress(alias, address))));
+
+        return this;
+    }
+
     NodeRig permit(Artifact artifact) {
-        applier.put(new SliceTargetKey(artifact.base()), SliceTargetValue.sliceTargetValue(artifact.version(), 1, 1));
+        applier.put(new SliceTargetKey(artifact.base()), SliceTargetValue.sliceTargetValue(artifact.version(), 1, 1, TARGET_OWNER));
 
         return this;
     }
@@ -223,15 +263,21 @@ final class NodeRig implements AutoCloseable {
         return settle();
     }
 
-    /// Waits until the consumer has handled everything enqueued before this call.
+    /// Waits until the FSM is at rest: the mailbox is empty, the inputs its own steps enqueued included, and the outcome of every answered
+    /// submission is handled (#4655).
     NodeRig settle() {
-        var mark = barrier.incrementAndGet();
-        var before = countOf("ConfigChanged");
-
-        interpreter.deliver(new NodeFsmInput.ConfigChanged("barrier-" + mark));
-        await().atMost(Duration.ofSeconds(10)).until(() -> countOf("ConfigChanged") > before);
+        mailbox.settle(this::deliverBarrier);
 
         return this;
+    }
+
+    private Object deliverBarrier() {
+        var input = new NodeFsmInput.ConfigChanged("barrier-" + barrier.incrementAndGet());
+
+        mailbox.barrier(input);
+        interpreter.deliver(input);
+
+        return input;
     }
 
     long countOf(String input) {
@@ -273,11 +319,11 @@ final class NodeRig implements AutoCloseable {
     }
 
     void awaitState(Artifact artifact, SliceObservedState state) {
-        await().atMost(Duration.ofSeconds(10)).until(() -> stateOf(artifact).map(state::equals).or(false));
+        RigMailbox.await(artifact + " is " + state, () -> stateOf(artifact).map(state::equals).or(false));
     }
 
     void awaitThat(BooleanSupplier condition) {
-        await().atMost(Duration.ofSeconds(10)).until(condition::getAsBoolean);
+        RigMailbox.await("the awaited condition holds", condition);
     }
 
     @Override

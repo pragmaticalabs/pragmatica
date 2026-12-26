@@ -2,6 +2,7 @@ package org.pragmatica.storage;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HexFormat;
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
@@ -30,12 +32,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.pragmatica.lang.Option.none;
+import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.pragmatica.storage.InMemoryMetadataStore.inMemoryMetadataStore;
 import static org.pragmatica.storage.SnapshotConfig.snapshotConfig;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.pragmatica.testing.PollUntil.pollUntil;
 
 
 /// #1353: a snapshot and its `LATEST` pointer must reach disk complete or not at all, and a torn
@@ -228,6 +233,50 @@ class SnapshotDurableWriteTest {
         assertThat(raceDir.resolve(FileOps.readString(raceDir.resolve("LATEST")).unwrap().trim())).as("LATEST names an existing file")
                   .exists();
         assertThat(warnsMentioning("Snapshot write failed")).isEmpty();
+    }
+
+    // --- Write path: the end of the writing ---
+    /// #4735: the promise of `stopWriting()` waits for the write that is running. The write is held in its sync step, before the
+    /// rename gives the file its name, so a promise that resolved too early would see no snapshot file.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void stopWriting_whileAWriteIsRunning_resolvesOnlyAfterItEnded() {
+        var held = new HeldSync();
+        var manager = new DefaultSnapshotManager(store, config, held::sync);
+
+        mutate("held");
+        var writer = Thread.ofPlatform().start(manager::forceSnapshot);
+
+        awaitStart(held.entered);
+        var filesAtEnd = manager.stopWriting().map(_ -> snapshotFiles());
+
+        assertThat(filesAtEnd.isResolved()).as("resolved while the write is held").isFalse();
+        held.release.countDown();
+        assertThat(filesAtEnd.await(timeSpan(30).seconds()).unwrap()).as("the held write is complete").hasSize(1);
+        join(writer);
+    }
+
+    /// #4735: after `stopWriting()` no caller writes a snapshot, by whichever of the three ways it asks. The first snapshot shows
+    /// that `maybeSnapshot()` writes at one mutation, so the later one is refused and not merely not due.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void stopWriting_lateCallers_writeNoSnapshot() {
+        var manager = new DefaultSnapshotManager(store, snapshotConfig(tempDir, 1, 600_000, 5, NODE_ID), NO_SYNC);
+
+        mutate("before");
+        manager.maybeSnapshot();
+        var before = snapshotFiles();
+
+        assertThat(before).as("fixture: one mutation makes a snapshot due").hasSize(1);
+        manager.stopWriting().await(timeSpan(30).seconds()).unwrap();
+        mutate("after");
+        manager.maybeSnapshot();
+        manager.forceSnapshot();
+        var late = manager.snapshotNow();
+
+        assertThat(snapshotFiles()).isEqualTo(before);
+        late.onSuccess(snapshot -> Assertions.fail("a snapshot was taken after the stop: " + snapshot.epoch()))
+            .onFailure(cause -> assertThat(cause).isInstanceOf(WriterGate.Closed.class));
     }
 
     // --- Write-time read-back (#2257) ---
@@ -845,6 +894,50 @@ class SnapshotDurableWriteTest {
                             .flatMap(_ -> FileOps.createDirectories(path))
                             .mapToUnit()
                    : Result.unitResult();
+        }
+    }
+
+    /// #4735: a caller that already waits behind the running write when `stopWriting()` comes is refused once its turn comes. The
+    /// mutation in between gives it something new to write, so the one file is the held write's.
+    @Test
+    @Timeout(value = 60, unit = TimeUnit.SECONDS)
+    void stopWriting_callerQueuedBehindARunningWrite_isRefused() {
+        var held = new HeldSync();
+        var manager = new DefaultSnapshotManager(store, config, held::sync);
+        var queuedOutcome = new AtomicReference<Result<MetadataSnapshot>>();
+
+        mutate("held");
+        var writer = Thread.ofPlatform().start(manager::forceSnapshot);
+
+        awaitStart(held.entered);
+        mutate("queued");
+        var queued = Thread.ofPlatform().start(() -> queuedOutcome.set(manager.snapshotNow()));
+
+        pollUntil(queued::getState,
+                  state -> state == Thread.State.WAITING,
+                  Duration.ofSeconds(30)).assertMet("the caller waits for the running write");
+        var ended = manager.stopWriting();
+
+        held.release.countDown();
+        join(writer);
+        join(queued);
+        ended.await(timeSpan(30).seconds()).unwrap();
+        queuedOutcome.get()
+                     .onSuccess(snapshot -> Assertions.fail("the queued caller took a snapshot: " + snapshot.epoch()))
+                     .onFailure(cause -> assertThat(cause).isInstanceOf(WriterGate.Closed.class));
+        assertThat(snapshotFiles()).as("only the held write is on disk").hasSize(1);
+    }
+
+    /// Sync step that holds the write until it is released.
+    private static final class HeldSync {
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+
+        Result<Unit> sync(Path path) {
+            entered.countDown();
+            awaitStart(release);
+
+            return Result.unitResult();
         }
     }
 

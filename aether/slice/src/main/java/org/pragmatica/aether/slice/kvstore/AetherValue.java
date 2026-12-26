@@ -66,6 +66,7 @@ import org.pragmatica.cluster.state.kvstore.TransitionFenced;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.WitnessedRemoval;
 import org.pragmatica.hlc.HlcTimestamp;
+import org.pragmatica.config.toml.PrintedKey;
 import org.pragmatica.lang.Cause;
 import org.pragmatica.lang.Functions.Fn1;
 import org.pragmatica.lang.Option;
@@ -249,7 +250,7 @@ public sealed interface AetherValue {
     record SliceTargetValue(Version currentVersion,
                             int targetInstances,
                             int minInstances,
-                            Option<BlueprintId> owningBlueprint,
+                            BlueprintId owningBlueprint,
                             String placement,
                             long updatedAt,
                             Option<Integer> maxInstances,
@@ -282,7 +283,7 @@ public sealed interface AetherValue {
         public SliceTargetValue(Version currentVersion,
                                 int targetInstances,
                                 int minInstances,
-                                Option<BlueprintId> owningBlueprint,
+                                BlueprintId owningBlueprint,
                                 String placement,
                                 long updatedAt) {
             this(currentVersion,
@@ -308,7 +309,9 @@ public sealed interface AetherValue {
         /// (`minInstances`) and #937 (`placement`) were three instances of it at one such producer;
         /// `ClusterDeploymentState.handleAppBlueprintChange` was a second (#983) and now rebuilds through
         /// [#withBlueprintDeclaration].
-        public static SliceTargetValue sliceTargetValue(Version version, int instances, Option<BlueprintId> owner) {
+        ///
+        /// Every overload takes the owner: a target without one could be changed and removed by no blueprint.
+        public static SliceTargetValue sliceTargetValue(Version version, int instances, BlueprintId owner) {
             return new SliceTargetValue(version,
                                         instances,
                                         defaultMinInstances(instances),
@@ -320,54 +323,15 @@ public sealed interface AetherValue {
                                         none());
         }
 
-        public static SliceTargetValue sliceTargetValue(Version version, int instances) {
-            return new SliceTargetValue(version,
-                                        instances,
-                                        defaultMinInstances(instances),
-                                        none(),
-                                        DEFAULT_PLACEMENT,
-                                        System.currentTimeMillis(),
-                                        none(),
-                                        none(),
-                                        none());
-        }
-
-        public static SliceTargetValue sliceTargetValue(Version version, int instances, int minInstances) {
-            return new SliceTargetValue(version,
-                                        instances,
-                                        minInstances,
-                                        none(),
-                                        DEFAULT_PLACEMENT,
-                                        System.currentTimeMillis(),
-                                        none(),
-                                        none(),
-                                        none());
-        }
-
         public static SliceTargetValue sliceTargetValue(Version version,
                                                         int instances,
                                                         int minInstances,
-                                                        Option<BlueprintId> owner) {
+                                                        BlueprintId owner) {
             return new SliceTargetValue(version,
                                         instances,
                                         minInstances,
                                         owner,
                                         DEFAULT_PLACEMENT,
-                                        System.currentTimeMillis(),
-                                        none(),
-                                        none(),
-                                        none());
-        }
-
-        public static SliceTargetValue sliceTargetValue(Version version,
-                                                        int instances,
-                                                        int minInstances,
-                                                        String placement) {
-            return new SliceTargetValue(version,
-                                        instances,
-                                        minInstances,
-                                        none(),
-                                        placement,
                                         System.currentTimeMillis(),
                                         none(),
                                         none(),
@@ -379,7 +343,7 @@ public sealed interface AetherValue {
         public static SliceTargetValue sliceTargetValue(Version version,
                                                         int instances,
                                                         int minInstances,
-                                                        Option<BlueprintId> owner,
+                                                        BlueprintId owner,
                                                         Option<Integer> maxInstances,
                                                         Option<Double> scaleUpThreshold,
                                                         Option<Double> scaleDownThreshold) {
@@ -447,7 +411,7 @@ public sealed interface AetherValue {
         /// no committed value and so does not come through here.
         public SliceTargetValue withBlueprintDeclaration(Version version,
                                                          int minimumInstances,
-                                                         Option<BlueprintId> owner,
+                                                         BlueprintId owner,
                                                          Option<Integer> maxInstancesOverride,
                                                          Option<Double> scaleUpOverride,
                                                          Option<Double> scaleDownOverride) {
@@ -475,6 +439,31 @@ public sealed interface AetherValue {
                                         scaleUpThreshold,
                                         scaleDownThreshold);
         }
+
+        /// The same target at a later `updatedAt`, so that it differs from this value even within one millisecond.
+        public SliceTargetValue rewritten() {
+            return new SliceTargetValue(currentVersion,
+                                        targetInstances,
+                                        minInstances,
+                                        owningBlueprint,
+                                        placement,
+                                        Math.max(System.currentTimeMillis(), updatedAt + 1),
+                                        maxInstances,
+                                        scaleUpThreshold,
+                                        scaleDownThreshold);
+        }
+
+        public SliceTargetValue withOwner(BlueprintId owner) {
+            return new SliceTargetValue(currentVersion,
+                                        targetInstances,
+                                        minInstances,
+                                        owner,
+                                        placement,
+                                        System.currentTimeMillis(),
+                                        maxInstances,
+                                        scaleUpThreshold,
+                                        scaleDownThreshold);
+        }
     }
 
     /// `registerOnly` semantically signals that this blueprint was registered via
@@ -483,6 +472,9 @@ public sealed interface AetherValue {
     /// without immediately making it the active version. Consumed by
     /// `ClusterDeploymentState.handleAppBlueprintChange`, which suppresses the
     /// `SliceTargetValue` Put when `registerOnly && existing SliceTargetValue present`.
+    ///
+    /// A value that owns a slice target is never `registerOnly`, because a version that is only registered runs nothing: the
+    /// transaction that hands it a target puts it [#activated] ([SliceTargetFence#transaction]).
     ///
     /// `attemptId` (#972) names the publish that wrote this value. Every publish stamps a fresh one, and
     /// every terminal [DeploymentOutcomeValue] carries the attempt it closes, so a terminal can be
@@ -533,6 +525,11 @@ public sealed interface AetherValue {
                                                           Map<Artifact, List<DeclaredRoute>> declaredRoutes,
                                                           long publishedAt) {
             return new AppBlueprintValue(blueprint, registerOnly, attemptId, declaredRoutes, publishedAt);
+        }
+
+        /// This value, no longer only registered: the same publish, so it keeps its attempt and its place in the publish order.
+        public AppBlueprintValue activated() {
+            return new AppBlueprintValue(blueprint, false, attemptId, declaredRoutes, publishedAt);
         }
 
         private static Map<Artifact, List<DeclaredRoute>> copyOfRoutes(Map<Artifact, List<DeclaredRoute>> routes) {
@@ -1654,6 +1651,12 @@ public sealed interface AetherValue {
         public static ConfigValue configValue(String key, String value) {
             return new ConfigValue(key, value, System.currentTimeMillis());
         }
+
+        /// Names the key in its printed form ([PrintedKey]) and leaves the value out; the components keep both.
+        @Override
+        public String toString() {
+            return "ConfigValue[key=" + PrintedKey.printedKey(key) + ", updatedAt=" + updatedAt + "]";
+        }
     }
 
     /// Worker/core activation directive (worker-membership-spec §4 line 79): the leader-authored,
@@ -1721,6 +1724,15 @@ public sealed interface AetherValue {
                                   int previousKeyId,
                                   String previousKey,
                                   long rotatedAt) implements AetherValue, VersionFenced {
+        /// Names the key ids, not the keys.
+        @Override
+        public String toString() {
+            return "GossipKeyRotationValue[currentKeyId=" + currentKeyId
+                 + ", previousKeyId=" + previousKeyId
+                 + ", rotatedAt=" + rotatedAt
+                 + "]";
+        }
+
         @Override
         public long fenceVersion() {
             return currentKeyId;
@@ -3358,6 +3370,21 @@ public sealed interface AetherValue {
             desiredTopology = List.copyOf(desiredTopology);
         }
 
+        /// Gives the length of the document, not its text; the component keeps it.
+        @Override
+        public String toString() {
+            return "ClusterConfigValue[tomlContent=" + tomlContent.map(text -> text.length() + " characters")
+                 + ", clusterName=" + clusterName
+                 + ", version=" + version
+                 + ", desiredTopology=" + desiredTopology
+                 + ", coreMin=" + coreMin
+                 + ", coreMax=" + coreMax
+                 + ", deploymentType=" + deploymentType
+                 + ", configVersion=" + configVersion
+                 + ", updatedAt=" + updatedAt
+                 + "]";
+        }
+
         /// Lost-update fence version (RFC-0018, #570): the applier rejects a `Put` of this value
         /// unless its `configVersion` is the immediate successor of the committed one. Every write
         /// site therefore derives from the CURRENT committed value and bumps by exactly one — which
@@ -3531,6 +3558,19 @@ public sealed interface AetherValue {
         static final String REVOKED = "REVOKED";
         static final String EXPIRED = "EXPIRED";
         public static final String DEFAULT_ROLE = "VIEWER";
+
+        /// Leaves the key hash out; the component keeps it.
+        @Override
+        public String toString() {
+            return "ApiKeyValue[keyId=" + keyId
+                 + ", createdAt=" + createdAt
+                 + ", expiresAt=" + expiresAt
+                 + ", status=" + status
+                 + ", revokedAt=" + revokedAt
+                 + ", gracePeriodMs=" + gracePeriodMs
+                 + ", authorizationRole=" + authorizationRole
+                 + "]";
+        }
 
         public static ApiKeyValue apiKeyValue(String keyId, String keyHash, long gracePeriodMs) {
             return new ApiKeyValue(keyId,
@@ -3743,7 +3783,7 @@ public sealed interface AetherValue {
                               String consumerId,
                               long assignedAt,
                               Epoch epoch,
-                              long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+                              long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;
@@ -3777,7 +3817,7 @@ public sealed interface AetherValue {
     ///
     /// @param epoch             the clear this tombstone belongs to; strictly newer than every assignment it releases
     /// @param streamIncarnation the committed incarnation of the stream life this tombstone belongs to
-    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, EpochBearing<Epoch>, AssignmentTokenBearing {
+    record ConsumerGroupTombstone(Epoch epoch, long streamIncarnation) implements AetherValue, ConsumerGroupEntry, EpochBearing<Epoch>, AssignmentTokenBearing {
         @Override
         public Epoch fenceEpoch() {
             return epoch;
@@ -6090,8 +6130,8 @@ public sealed interface AetherValue {
         /// a reason. A restored `|isr|` may be below `cf`.
         ///
         /// The fence holds only while the key exists: a removal followed by a first write is not fenced, so an old step would be admitted
-        /// again. No production code writes or removes this value yet. A future remover must remove it together with the stream definition,
-        /// and a proposer must not re-stamp an old step over an absent key.
+        /// again. The only writer, `PartitionMetaWriter`, is not wired yet, and nothing removes this value. A future remover must remove it
+        /// together with the stream definition, and a proposer must not re-stamp an old step over an absent key.
         record PartitionMetaValue(StorageId owner,
                                   StorageId activeOwner,
                                   OwnerEpoch epoch,
@@ -6175,6 +6215,37 @@ public sealed interface AetherValue {
             @Override
             public long watermark() {
                 return revision;
+            }
+        }
+
+        /// What one declaration of a partition's loss gave up (`DeclaredLossKey`): `givenUp`, the copies the operator named, and `startOffset`, where
+        /// the new log begins, as in the [PartitionEpochStart] of the key's epoch. [LeaderAuthorized]. [TransitionFenced]: a write is admitted only
+        /// while nothing is committed under the key, so a committed record is never replaced. A removal is admitted, and a later write then
+        /// enters; after the stream is deleted, a later transaction of the catalog writer removes the record.
+        record DeclaredLossValue(long startOffset, Set<StorageId> givenUp) implements AetherValue, LeaderAuthorized, TransitionFenced {
+            public DeclaredLossValue {
+                givenUp = Set.copyOf(givenUp);
+            }
+
+            public static DeclaredLossValue declaredLossValue(long startOffset, Set<StorageId> givenUp) {
+                return new DeclaredLossValue(startOffset, givenUp);
+            }
+
+            @Override
+            public boolean admitsFrom(Option<Object> committed) {
+                return committed.isEmpty();
+            }
+
+            /// Every record is a legal first write, so a restore may install each.
+            @Override
+            public Option<Cause> restoreRefusal() {
+                return Option.none();
+            }
+
+            /// Whether the stream is deleted is not known here: the leader transaction that removes the record witnesses it.
+            @Override
+            public boolean admitsRemoval() {
+                return true;
             }
         }
 

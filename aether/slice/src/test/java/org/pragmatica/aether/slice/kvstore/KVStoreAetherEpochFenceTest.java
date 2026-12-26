@@ -7,6 +7,7 @@ import io.netty.buffer.ByteBuf;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.generation.Epoch;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DhtPartitionOwnershipKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.GovernorAnnouncementKey;
@@ -36,6 +37,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /// epoch is rejected, equal-or-newer is accepted (governor reannounce/dissolve and stale-owner
 /// takeover legitimately rewrite at the same epoch), and a non-epoch-bearing value is unaffected.
 class KVStoreAetherEpochFenceTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId GOV_A = NodeId.nodeId("gov-a").unwrap();
     private static final NodeId GOV_B = NodeId.nodeId("gov-b").unwrap();
     private static final NodeId OWNER_A = NodeId.nodeId("owner-a").unwrap();
@@ -260,8 +262,8 @@ class KVStoreAetherEpochFenceTest {
             var ver = Version.version("1.0.0").unwrap();
             var key = AetherKey.SliceTargetKey.sliceTargetKey(ab);
 
-            apply(key, new SliceTargetValue(ver, 2, 1, Option.none(), "CORE_ONLY", 1000L));
-            apply(key, new SliceTargetValue(ver, 5, 3, Option.none(), "CORE_ONLY", 2000L));
+            apply(key, new SliceTargetValue(ver, 2, 1, TARGET_OWNER, "CORE_ONLY", 1000L));
+            apply(key, new SliceTargetValue(ver, 5, 3, TARGET_OWNER, "CORE_ONLY", 2000L));
 
             var result = (SliceTargetValue) stored(key);
             assertThat(result.targetInstances())

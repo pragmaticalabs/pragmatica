@@ -89,10 +89,5 @@ class TerraMigrationsStatementBoundTest {
             return new DatabaseConnectorConfig(none(), some(DatabaseType.POSTGRESQL), some("localhost"), none(), some("test"), none(), none(),
                                                PoolConfig.DEFAULT, Map.of(), none(), none());
         }
-
-        @Override
-        public Promise<Boolean> isHealthy() {
-            return Promise.success(true);
-        }
     }
 }

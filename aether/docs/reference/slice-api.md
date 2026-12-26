@@ -109,8 +109,9 @@ A slice signature and the records it reaches travel between nodes, so each type 
 | Containers | `java.util.List`, `Set`, `Map`, `org.pragmatica.lang.Option`, `Result`, `Unit` |
 
 The sending node refuses a `Locale` that its language tag cannot carry, and a `URI` whose string does not read back
-equal (such as a relativized `b:c`). A `String` with an unpaired surrogate arrives with `?` in its place; every other
-`String` arrives equal.
+equal (such as a relativized `b:c`). The receiving node refuses a `Set` or `Map` that holds fewer elements or keys on
+arrival than were sent, which happens when two of them arrive equal. A `String` with an unpaired surrogate arrives with
+`?` in its place, and a `java.net.InetSocketAddress` arrives unresolved (below); every other `String` arrives equal.
 
 These have no codec on purpose. Declare the replacement:
 
@@ -360,6 +361,28 @@ impl.interface=org.example.order.OrderService
 | `dependency.N.artifact` | Maven coordinates (groupId:artifactId) |
 | `dependency.N.version` | Version |
 | `dependency.N.external` | `true` if external dependency |
+
+### Message Properties
+
+Written for each binding `P`: `publish.topic.N`, `stream.publisher.N`, `stream.access.N`, and `reactive.N` of a topic
+subscriber or stream consumer.
+
+| Property | Description |
+|----------|-------------|
+| `P.config` | Config section of the topic or stream |
+| `P.messageType` | Message type of a topic, if the binding names one |
+| `P.eventType` | Event type of a stream, if the binding names one |
+| `P.format.fingerprint` | Hash of the written format of the message type and of every type reachable from it |
+| `P.format.lines` | The named lines the fingerprint is made from, separated by line breaks |
+
+A component whose content the build cannot see is a build warning that names the topic or stream, the path and the reason:
+a change in it does not change the fingerprint.
+The warning never fails the build.
+
+The lines name the message type as the binding spells it, and each declaration reachable from it once, as written: a type
+variable by its position (`Pair#0`), a variant of a generic sealed type with the parent it implements. A changed variant
+changes the fingerprint also where the type arguments of this message type rule that variant out.
+A type named only in a bound (`T extends Base`) is not described: the bound's name is in a line, its declaration is not.
 
 ## Blueprint Format
 

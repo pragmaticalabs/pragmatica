@@ -104,6 +104,8 @@ import org.pragmatica.aether.http.AppHttpServer;
 import org.pragmatica.aether.http.HttpRouteRegistry;
 import org.pragmatica.aether.http.SecurityOverrideSynchronizer;
 import org.pragmatica.aether.http.forward.HttpForwardMessage;
+import org.pragmatica.aether.resource.ResourceHealthMonitor;
+import org.pragmatica.aether.resource.ResourceHealthStatus;
 import org.pragmatica.aether.resource.SpiResourceProvider;
 import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.resource.artifact.MavenProtocolHandler;
@@ -252,6 +254,8 @@ import org.pragmatica.aether.node.assembly.EntityAssembly;
 import org.pragmatica.aether.node.assembly.DhtAssembly;
 import org.pragmatica.aether.node.assembly.ClusterSyncAssembly;
 import org.pragmatica.aether.node.assembly.ClusterBootstrapAssembly;
+import org.pragmatica.aether.node.assembly.ResourceHealthAssembly;
+import org.pragmatica.aether.node.assembly.ResourceHealthAssembly.ResourceHealthInputs;
 import org.pragmatica.aether.node.health.CoreSwimHealthDetector;
 import org.pragmatica.aether.node.journal.TransitionJournal;
 import org.pragmatica.net.tcp.Server;
@@ -1350,7 +1354,7 @@ public interface AetherNode extends ManageableNode {
     /// backup stop (the flush, then the reap behind it; started before the quorum is left) and the leave followed by the deployment wiring's
     /// close and the sealer flush, itself beside the components' teardowns (started one after the other, `stopNodeComponents`): the longer
     /// of the two counts once, and the step that waits for both ends after it. Every other bounded wait runs after the one before it (`NodeStopSequence`): the config feed release, the HTTP
-    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node and the KV store's close. Only the synchronous
+    /// listeners (beside each other: their bound counts once), `closeShared`, the cluster node (beside it the end of the snapshot writes, #4735, and of the writes in the block directories, #4748) and the KV store's close. Only the synchronous
     /// prologue is outside every bound (in-memory, and the margin of each consumer covers it): the FSM2 close is NOT in-memory, it waits up to
     /// 10 s per interpreter for a stalled consumer, and is bounded by [#DEPLOYMENT_WIRING_STOP_BOUND]. A wait cut by its bound may keep running
     /// past the end of `stop()` (the FSM2 close's own waits, the git kill's 60 s); `stop()` does not wait for it. `Main`'s stop bound and Ember's
@@ -2022,6 +2026,7 @@ public interface AetherNode extends ManageableNode {
                           Map<String, StorageFactory.StorageSetup> storageSetups,
                           Option<StorageIdentityLock> storageLock,
                           StorageMaintenanceDriver storageMaintenanceDriver,
+                          Option<ResourceHealthMonitor> resourceHealthMonitor,
                           ClusterTopologyManager clusterTopologyManagerInstance,
                           EventLoopMetricsCollector eventLoopMetricsCollector,
                           CoreSwimHealthDetector swimHealthDetector,
@@ -2095,6 +2100,12 @@ public interface AetherNode extends ManageableNode {
                           // #4216, C-D6-1.am2: the post-formation marker check's outcome, launched by start(), not awaited by it.
                           Promise<Unit> dhtMarkerCheck) implements AetherNode {
             private static final Logger log = LoggerFactory.getLogger(aetherNode.class);
+
+            @Override
+            public List<ResourceHealthStatus> resourceHealth() {
+                return resourceHealthMonitor.map(ResourceHealthMonitor::snapshot)
+                                            .or(List.of());
+            }
 
             @Override
             public StorageMaintenanceProgress storageMaintenanceProgress() {
@@ -2558,8 +2569,40 @@ public interface AetherNode extends ManageableNode {
             }
 
             /// #4232: the cluster node's stop, cut at [#CLUSTER_NODE_STOP_BOUND]. The cut is reported as this step's failure and the stop
-            /// ends (the sequence has no step after it but the KV store's close): the node is going down either way.
+            /// ends (the sequence has no step after it but the KV store's close): the node is going down either way. Beside it end the snapshot
+            /// writes ([#snapshotsStopped]) and the changes to the block directories ([#directoryReleased]).
             private Promise<Unit> stopClusterNodeWithinBound() {
+                return NodeStopSequence.allSettled(Stream.concat(Stream.of(clusterNodeStopped()),
+                                                                 storageSetups.entrySet()
+                                                                              .stream()
+                                                                              .flatMap(setup -> Stream.of(snapshotsStopped(setup.getKey(),
+                                                                                                                           setup.getValue()),
+                                                                                                          directoryReleased(setup.getKey(),
+                                                                                                                            setup.getValue()))))
+                                                         .toList());
+            }
+
+            /// #4735: this storage writes no metadata snapshot any more, whoever asks for one, and the write that is running has ended. It is the
+            /// last thing a stop waits for, because the sealer's flush and the storage maintenance still take snapshots of their own, and it runs
+            /// beside the cluster node's stop, under the same bound, so it costs [#STOP_BUDGET] nothing. FER: past the bound the storage is named
+            /// in the report and the stop ends; the write is not interrupted and ends on its own.
+            private static Promise<Unit> snapshotsStopped(String name, StorageFactory.StorageSetup setup) {
+                return NodeStopSequence.settledWithin("metadata snapshot of storage '" + name + "'",
+                                                      CLUSTER_NODE_STOP_BOUND,
+                                                      setup.snapshotManager().stopWriting());
+            }
+
+            /// #4748: `shutdownStorage` closed the block directory of this storage to writes and deletes; this waits until the running ones have
+            /// ended and the directory is given up. It runs beside the cluster node's stop for the reason [#snapshotsStopped] does. FER: past the
+            /// bound the storage is named in the report and the stop ends; as on the stream volume, the directory stays claimed until the last
+            /// writer ends.
+            private static Promise<Unit> directoryReleased(String name, StorageFactory.StorageSetup setup) {
+                return NodeStopSequence.settledWithin("block directory of storage '" + name + "'",
+                                                      CLUSTER_NODE_STOP_BOUND,
+                                                      setup.instance().released());
+            }
+
+            private Promise<Unit> clusterNodeStopped() {
                 return NodeStopSequence.settledWithin("cluster node",
                                                       CLUSTER_NODE_STOP_BOUND,
                                                       Promise.promise(() -> stopHoldReleased(StopStage.CLUSTER_NODE)).flatMap(() -> components.clusterNode()
@@ -3323,6 +3366,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                              stableCdmReadyNodesSupplier,
                                                                                                              nodeReplacements,
                                                                                                              metricsCollector,
+                                                                                                             drainCommandRegistry,
                                                                                                              isLeaderSupplier,
                                                                                                              drainLedgerWriter,
                                                                                                              clusterConfigReader,
@@ -3421,6 +3465,10 @@ public interface AetherNode extends ManageableNode {
                                                                  deploymentWiring.applyRecords());
 
         ClusterEventsAssembly.eventTick(new ClusterEventsAssembly.EventTickInputs(eventAggregator, periodicTasks::defer));
+        var resourceHealthMonitor = ResourceHealthAssembly.resourceHealthTick(ResourceHealthInputs.resourceHealthInputs(config.self(),
+                                                                                                                        resourceProviderSetup.spiProvider(),
+                                                                                                                        operatorWarningSink,
+                                                                                                                        periodicTasks::defer));
         var placementReconciler = TopologyAssembly.placementReconciler(new TopologyAssembly.PlacementReconcilerInputs(config,
                                                                                                                       kvStore,
                                                                                                                       clusterNode,
@@ -3601,6 +3649,7 @@ public interface AetherNode extends ManageableNode {
         var leaderDeactivation = LeaderDeactivation.leaderDeactivation();
         var aetherEntries = collectRouteEntries(kvStore,
                                                 deploymentWiring,
+                                                () -> runtimeReady(clusterNode),
                                                 endpointRegistry,
                                                 topicSubscriptionRegistry,
                                                 streamConsumerRegistry,
@@ -3835,8 +3884,10 @@ public interface AetherNode extends ManageableNode {
         var communityHealthRuntime = workerMetadataOut.communityHealthRuntime();
         // End hierarchical health assembly. Missing reports affect placement, never membership death.
         DrainAssembly.bindDrainReport(pongSignalFan, membershipFsm, drainReportTarget);
+        metricsCollector.addPongListener(deploymentWiring.coreAnswer());
         var membershipJournalOut = MembershipAssembly.membershipJournal(new MembershipAssembly.MembershipJournalInputs(config,
                                                                                                                        delegateRouter,
+                                                                                                                       kvStore,
                                                                                                                        clusterNode,
                                                                                                                        hlcClock,
                                                                                                                        snapshotSource,
@@ -3869,6 +3920,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                 nodeReplacements,
                                                                                                                 upgradeRuns,
                                                                                                                 metricsCollector,
+                                                                                                                topologyManagerOut.orderedDrains(),
                                                                                                                 isLeaderSupplier,
                                                                                                                 metricsScheduler,
                                                                                                                 leaderReconcilerRef,
@@ -4270,6 +4322,7 @@ public interface AetherNode extends ManageableNode {
                                   storageSetups,
                                   storageIdentity.lock(),
                                   storageMaintenanceDriver,
+                                  resourceHealthMonitor,
                                   clusterTopologyManager,
                                   eventLoopMetricsCollector,
                                   swimHealthDetector,
@@ -4401,8 +4454,10 @@ public interface AetherNode extends ManageableNode {
         // Activation level-heal: a cold-start `restart_all_nodes` can drop the single CAS-latched
         // ClusterStateNotification.ACTIVE edge while the router delegate is being rebuilt, leaving NDM
         // stuck in Dormant (self-ready/subsystemsReady never fire) so the node reports SYNCING forever.
-        // This tick re-dispatches QuorumEstablished only while still Dormant AND consensus is live —
+        // This tick re-dispatches entry only while still Dormant AND consensus is live —
         // a dropped edge self-heals within one interval; a no-op on every healthy node thereafter.
+        // An observer has its own edge (#2221, `ObserverResumedNotification`); the tick also covers an observer
+        // whose signal arrived before the system was attached or while `runtimeReady` was still false.
         var activationDriver = deploymentWiring.activationDriver(() -> runtimeReady(clusterNode));
 
         periodicTasks.defer(() -> SharedScheduler.scheduleAtFixedRate(activationDriver,
@@ -5407,6 +5462,7 @@ public interface AetherNode extends ManageableNode {
 
     private static List<MessageRouter.Entry<?>> collectRouteEntries(KVStore<AetherKey, AetherValue> kvStore,
                                                                     DeploymentWiring deploymentWiring,
+                                                                    BooleanSupplier consensusReady,
                                                                     EndpointRegistry endpointRegistry,
                                                                     TopicSubscriptionRegistry topicSubscriptionRegistry,
                                                                     StreamConsumerRegistry streamConsumerRegistry,
@@ -5792,7 +5848,7 @@ public interface AetherNode extends ManageableNode {
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeRemoved.class, lbm::onMembershipDecision));
             entries.add(MessageRouter.Entry.route(MembershipDecision.NodeDecommissioned.class, lbm::onMembershipDecision));
         });
-        deploymentWiring.registerEntries(entries);
+        deploymentWiring.registerEntries(entries, consensusReady);
 
         return entries;
     }

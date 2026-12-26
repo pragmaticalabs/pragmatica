@@ -13,34 +13,24 @@ import org.pragmatica.lang.Option;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class SliceTargetValueTest {
-    @Test
-    void sliceTargetValue_creates_standalone_target() {
-        var version = Version.version("1.0.0").unwrap();
-        var value = SliceTargetValue.sliceTargetValue(version, 3);
-
-        assertThat(value.currentVersion()).isEqualTo(version);
-        assertThat(value.targetInstances()).isEqualTo(3);
-        // #1497: this asserted 3, i.e. the floor equal to the count — the defect, not the requirement.
-        assertThat(value.minInstances()).isEqualTo(2);
-        assertThat(value.owningBlueprint()).isEqualTo(Option.none());
-        assertThat(value.updatedAt()).isGreaterThan(0);
-    }
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
 
     @Test
     void sliceTargetValue_creates_target_with_owner() {
         var version = Version.version("2.0.0").unwrap();
         var blueprintId = BlueprintId.blueprintId("org.example:app:1.0.0").unwrap();
-        var value = SliceTargetValue.sliceTargetValue(version, 5, Option.some(blueprintId));
+        var value = SliceTargetValue.sliceTargetValue(version, 5, blueprintId);
 
         assertThat(value.currentVersion()).isEqualTo(version);
         assertThat(value.targetInstances()).isEqualTo(5);
-        assertThat(value.owningBlueprint()).isEqualTo(Option.some(blueprintId));
+        assertThat(value.owningBlueprint()).isEqualTo(blueprintId);
+        assertThat(value.updatedAt()).isGreaterThan(0);
     }
 
     @Test
     void sliceTargetValue_withInstances_updates_count() {
         var version = Version.version("1.0.0").unwrap();
-        var value = SliceTargetValue.sliceTargetValue(version, 3);
+        var value = SliceTargetValue.sliceTargetValue(version, 3, TARGET_OWNER);
 
         var updated = value.withInstances(10);
 
@@ -54,7 +44,7 @@ class SliceTargetValueTest {
     @Test
     void sliceTargetValue_effectiveMinInstances_defaultsToOne() {
         var version = Version.version("1.0.0").unwrap();
-        var value = new SliceTargetValue(version, 3, 0, Option.none(), "CORE_ONLY", System.currentTimeMillis());
+        var value = new SliceTargetValue(version, 3, 0, TARGET_OWNER, "CORE_ONLY", System.currentTimeMillis());
 
         assertThat(value.effectiveMinInstances()).isEqualTo(1);
     }
@@ -62,7 +52,7 @@ class SliceTargetValueTest {
     @Test
     void sliceTargetValue_effectiveMinInstances_returnsMinInstances() {
         var version = Version.version("1.0.0").unwrap();
-        var value = SliceTargetValue.sliceTargetValue(version, 5, 5);
+        var value = SliceTargetValue.sliceTargetValue(version, 5, 5, TARGET_OWNER);
 
         assertThat(value.effectiveMinInstances()).isEqualTo(5);
     }
@@ -71,7 +61,7 @@ class SliceTargetValueTest {
     void sliceTargetValue_withVersion_updates_version() {
         var version1 = Version.version("1.0.0").unwrap();
         var version2 = Version.version("2.0.0").unwrap();
-        var value = SliceTargetValue.sliceTargetValue(version1, 3);
+        var value = SliceTargetValue.sliceTargetValue(version1, 3, TARGET_OWNER);
 
         var updated = value.withVersion(version2);
 
@@ -85,11 +75,11 @@ class SliceTargetValueTest {
     void sliceTargetValue_withInstances_preserves_owning_blueprint() {
         var version = Version.version("1.0.0").unwrap();
         var blueprintId = BlueprintId.blueprintId("org.example:app:1.0.0").unwrap();
-        var value = SliceTargetValue.sliceTargetValue(version, 3, Option.some(blueprintId));
+        var value = SliceTargetValue.sliceTargetValue(version, 3, blueprintId);
 
         var updated = value.withInstances(7);
 
-        assertThat(updated.owningBlueprint()).isEqualTo(Option.some(blueprintId));
+        assertThat(updated.owningBlueprint()).isEqualTo(blueprintId);
     }
 
     @Test
@@ -97,11 +87,11 @@ class SliceTargetValueTest {
         var version1 = Version.version("1.0.0").unwrap();
         var version2 = Version.version("2.0.0").unwrap();
         var blueprintId = BlueprintId.blueprintId("org.example:app:1.0.0").unwrap();
-        var value = SliceTargetValue.sliceTargetValue(version1, 3, Option.some(blueprintId));
+        var value = SliceTargetValue.sliceTargetValue(version1, 3, blueprintId);
 
         var updated = value.withVersion(version2);
 
-        assertThat(updated.owningBlueprint()).isEqualTo(Option.some(blueprintId));
+        assertThat(updated.owningBlueprint()).isEqualTo(blueprintId);
     }
 
     @Test
@@ -111,7 +101,7 @@ class SliceTargetValueTest {
         var value = SliceTargetValue.sliceTargetValue(version1,
                                                       5,
                                                       2,
-                                                      Option.none(),
+                                                      TARGET_OWNER,
                                                       Option.some(5),
                                                       Option.some(0.8),
                                                       Option.some(0.2));
@@ -130,7 +120,7 @@ class SliceTargetValueTest {
         var value = SliceTargetValue.sliceTargetValue(version,
                                                       5,
                                                       2,
-                                                      Option.none(),
+                                                      TARGET_OWNER,
                                                       Option.some(5),
                                                       Option.some(0.8),
                                                       Option.some(0.2));
@@ -149,7 +139,7 @@ class SliceTargetValueTest {
         var value = SliceTargetValue.sliceTargetValue(version,
                                                       5,
                                                       2,
-                                                      Option.none(),
+                                                      TARGET_OWNER,
                                                       Option.some(5),
                                                       Option.some(0.8),
                                                       Option.some(0.2));
@@ -167,8 +157,8 @@ class SliceTargetValueTest {
         var version = Version.version("1.0.0").unwrap();
         // Create two values at the same time to have matching updatedAt
         var now = System.currentTimeMillis();
-        var value1 = new SliceTargetValue(version, 3, 3, Option.none(), "CORE_ONLY", now);
-        var value2 = new SliceTargetValue(version, 3, 3, Option.none(), "CORE_ONLY", now);
+        var value1 = new SliceTargetValue(version, 3, 3, TARGET_OWNER, "CORE_ONLY", now);
+        var value2 = new SliceTargetValue(version, 3, 3, TARGET_OWNER, "CORE_ONLY", now);
 
         assertThat(value1).isEqualTo(value2);
         assertThat(value1.hashCode()).isEqualTo(value2.hashCode());
@@ -179,8 +169,8 @@ class SliceTargetValueTest {
         var version1 = Version.version("1.0.0").unwrap();
         var version2 = Version.version("2.0.0").unwrap();
         var now = System.currentTimeMillis();
-        var value1 = new SliceTargetValue(version1, 3, 3, Option.none(), "CORE_ONLY", now);
-        var value2 = new SliceTargetValue(version2, 3, 3, Option.none(), "CORE_ONLY", now);
+        var value1 = new SliceTargetValue(version1, 3, 3, TARGET_OWNER, "CORE_ONLY", now);
+        var value2 = new SliceTargetValue(version2, 3, 3, TARGET_OWNER, "CORE_ONLY", now);
 
         assertThat(value1).isNotEqualTo(value2);
     }
@@ -189,8 +179,8 @@ class SliceTargetValueTest {
     void sliceTargetValue_inequality_with_different_instances() {
         var version = Version.version("1.0.0").unwrap();
         var now = System.currentTimeMillis();
-        var value1 = new SliceTargetValue(version, 3, 3, Option.none(), "CORE_ONLY", now);
-        var value2 = new SliceTargetValue(version, 5, 5, Option.none(), "CORE_ONLY", now);
+        var value1 = new SliceTargetValue(version, 3, 3, TARGET_OWNER, "CORE_ONLY", now);
+        var value2 = new SliceTargetValue(version, 5, 5, TARGET_OWNER, "CORE_ONLY", now);
 
         assertThat(value1).isNotEqualTo(value2);
     }
@@ -217,9 +207,9 @@ class SliceTargetValueTest {
         var version = Version.version("1.0.0").unwrap();
         var blueprintId = BlueprintId.blueprintId("org.example:app:1.0.0").unwrap();
 
-        assertThat(SliceTargetValue.sliceTargetValue(version, 4).minInstances()).isEqualTo(2);
-        assertThat(SliceTargetValue.sliceTargetValue(version, 5, Option.some(blueprintId)).minInstances()).isEqualTo(3);
-        assertThat(SliceTargetValue.sliceTargetValue(version, 4, 4).minInstances()).as("an explicit floor is honoured")
+        assertThat(SliceTargetValue.sliceTargetValue(version, 4, TARGET_OWNER).minInstances()).isEqualTo(2);
+        assertThat(SliceTargetValue.sliceTargetValue(version, 5, blueprintId).minInstances()).isEqualTo(3);
+        assertThat(SliceTargetValue.sliceTargetValue(version, 4, 4, TARGET_OWNER).minInstances()).as("an explicit floor is honoured")
                                                                                 .isEqualTo(4);
     }
 

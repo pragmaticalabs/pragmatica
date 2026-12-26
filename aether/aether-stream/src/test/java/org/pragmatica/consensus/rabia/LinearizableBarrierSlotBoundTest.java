@@ -57,8 +57,9 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// bounds; that it must not happen is pinned as a stale read by `LinearizableBarrierCoalescingTest`.
 ///
 /// Real `LinearizableBarrier.noOpRound`, three real `RabiaEngine`s, each with the real `KVStore`. Slots are the distinct
-/// phases of the `Decision`s the engines broadcast; barrier rounds are counted at the barrier's applier. Nothing is
-/// derived from elapsed time.
+/// phases of the `Decision`s the engines broadcast; barrier rounds are counted at the barrier's applier when submitted, and
+/// at voter 0's store when applied. Nothing is derived from elapsed time: after a step that applied a round, the harness
+/// waits for the reads of that round, so a slow thread cannot make a completed read look like one that waits longer (#4828).
 ///
 /// SIMULATED: the network and the serializer. One network step delivers every message emitted before it, once each, in
 /// emission order, without loss; what a delivery provokes goes into the next step. Readers are closed-loop, all on voter
@@ -69,7 +70,7 @@ class LinearizableBarrierSlotBoundTest {
     private static final int READS_PER_READER = 40;
     /// About ten times what the bounded case needs. A run that reaches it stops, and is judged on the slots it used.
     private static final int MAX_STEPS = 5_000;
-    /// Lets the promise continuations of a completed read run before the harness looks at it.
+    /// Pace of the start and the final drain, where an engine may be waiting for a timer.
     private static final long QUIESCE_MILLIS = 10;
     private static final TimeSpan READ_TIMEOUT = timeSpan(120).seconds();
     private static final TimeSpan SETTLE_TIMEOUT = timeSpan(30).seconds();
@@ -132,15 +133,15 @@ class LinearizableBarrierSlotBoundTest {
     private static Measure drive(Cluster cluster, int readers, Arrival arrival, int stepsPerSoloRead) {
         var engine = cluster.engines.getFirst();
         var submittedRounds = new AtomicInteger();
-        var finishedRounds = new AtomicInteger();
         var barrier = LinearizableBarrier.noOpRound(commands -> {
             submittedRounds.incrementAndGet();
 
-            return engine.<Object> apply(commands).onResult(_ -> finishedRounds.incrementAndGet());
+            return engine.apply(commands);
         }, READ_TIMEOUT);
         var open = new ArrayList<Option<Promise<Unit>>>();
         var issuedBy = new int[readers];
-        var finishedAtIssue = new int[readers];
+        var appliedAtIssue = new int[readers];
+        var ownRound = new int[readers];
         var failures = new ArrayList<String>();
         var succeeded = 0;
         var maxRoundsPerWait = 0;
@@ -153,16 +154,23 @@ class LinearizableBarrierSlotBoundTest {
                 var firstStep = arrival == Arrival.TOGETHER ? 0 : reader % stepsPerSoloRead;
 
                 if (open.get(reader).isEmpty() && issuedBy[reader] < READS_PER_READER && step >= firstStep) {
-                    finishedAtIssue[reader] = finishedRounds.get();
+                    appliedAtIssue[reader] = cluster.appliedRounds();
+                    ownRound[reader] = submittedRounds.get() + 1;
                     open.set(reader, Option.some(barrier.awaitRound("arc", 0)));
                     issuedBy[reader]++;
                 }
             }
 
-            cluster.round();
+            cluster.exchange();
             step++;
 
+            var appliedRounds = cluster.appliedRounds();
+
             for (int reader = 0; reader < readers; reader++) {
+                if (ownRound[reader] <= appliedRounds) {
+                    open.get(reader).onPresent(LinearizableBarrierSlotBoundTest::awaitCompletion);
+                }
+
                 var read = open.get(reader).filter(Promise::isResolved);
 
                 if (read.isPresent()) {
@@ -171,7 +179,7 @@ class LinearizableBarrierSlotBoundTest {
                     read.onPresent(promise -> promise.await().onFailure(cause -> failures.add(cause.message())));
                     open.set(reader, Option.none());
                     succeeded += failures.size() == failuresBefore ? 1 : 0;
-                    maxRoundsPerWait = Math.max(maxRoundsPerWait, finishedRounds.get() - finishedAtIssue[reader]);
+                    maxRoundsPerWait = Math.max(maxRoundsPerWait, appliedRounds - appliedAtIssue[reader]);
                 }
             }
         }
@@ -180,6 +188,14 @@ class LinearizableBarrierSlotBoundTest {
 
         return new Measure(readers, arrival, succeeded, List.copyOf(failures), cluster.decidedSlots(), submittedRounds.get(),
                            maxRoundsPerWait, step);
+    }
+
+    /// The first round submitted after the read was issued is applied, so only continuations stand between the read and its
+    /// end. A read that needs a further round fails here: that round takes steps, and no step runs during this wait.
+    /// The outcome is left to the caller, which records a failed read.
+    private static void awaitCompletion(Promise<Unit> read) {
+        read.await(SETTLE_TIMEOUT);
+        assertThat(read.isResolved()).as("WAIT BOUND: a read ends with the first round submitted after it was issued").isTrue();
     }
 
     private record Delivery(int source, int target, ProtocolMessage message) {}
@@ -317,7 +333,19 @@ class LinearizableBarrierSlotBoundTest {
             assertThat(quiet).as("cluster goes quiet").isEqualTo(3);
         }
 
+        /// For the start and the final drain, where an engine may be waiting for a timer: always pauses.
         void round() {
+            exchange();
+            quiesce();
+        }
+
+        /// Rounds applied on the readers' node. Exact after a step: the store applies on the engine's own thread, and a step
+        /// ends with that thread settled.
+        int appliedRounds() {
+            return stores.getFirst().appliedBatches.get();
+        }
+
+        void exchange() {
             settle();
 
             var inFlight = new ArrayList<Delivery>();
@@ -328,13 +356,15 @@ class LinearizableBarrierSlotBoundTest {
 
             inFlight.forEach(this::deliver);
             settle();
-            quiesce();
         }
 
         private void settle() {
+            engines.forEach(Cluster::settle);
+        }
+
+        private static void settle(RabiaEngine<KVCommand<AetherKey>> engine) {
             for (int pass = 0; pass < 8; pass++) {
-                engines.forEach(engine -> assertThat(engine.settleForTesting().await(SETTLE_TIMEOUT).isSuccess()).as("engine settles")
-                                                                                                        .isTrue());
+                assertThat(engine.settleForTesting().await(SETTLE_TIMEOUT).isSuccess()).as("engine settles").isTrue();
             }
         }
 
@@ -361,7 +391,8 @@ class LinearizableBarrierSlotBoundTest {
                 default -> {}
             }
 
-            settle();
+            // What the delivery provokes in the other engines is only emitted here; it reaches them in the next step.
+            settle(engine);
         }
 
         /// Distinct phases decided so far, cross-checked against the batches every replica applied.

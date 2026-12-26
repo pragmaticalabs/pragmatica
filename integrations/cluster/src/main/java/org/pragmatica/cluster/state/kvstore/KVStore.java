@@ -68,6 +68,14 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     /// The same drops over every store in the process: the test harness reads it after each test, outside the code under test.
     private static final AtomicLong PROCESS_FENCED_WRITE_ONLY_DROPS = new AtomicLong();
 
+    /// Bare `Put`s this replica refused because the value is not of the type the [ValueTypedKey] declares (#4546).
+    private final AtomicLong mistypedPutRefusals = new AtomicLong();
+
+    private final ThrottledWarning mistypedPutWarning = ThrottledWarning.throttledWarning(log::warn,
+                                                                                          System::nanoTime,
+                                                                                          REFUSAL_SUMMARY_INTERVAL_NANOS,
+                                                                                          "value-type write refusals");
+
     private final ThrottledWarning refusalWarning = ThrottledWarning.throttledWarning(log::warn,
                                                                                       System::nanoTime,
                                                                                       REFUSAL_SUMMARY_INTERVAL_NANOS,
@@ -1059,6 +1067,7 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
     private Option<V> handlePut(Put<K, V> put) {
         if (staleWrite(put.key(), put.value())) {
             reportStaleEpochRefusal(put.key(), put.value());
+            reportMistypedPutRefusal(put.key(), put.value());
 
             return Option.option(storage.get(put.key()));
         }
@@ -1313,6 +1322,31 @@ public class KVStore<K extends StructuredKey, V> implements StateMachine<KVComma
                                        + " (refusals: " + refusals
                                        + ")");
         }
+    }
+
+    /// A plain `Put` refused for its value's type leaves no other trace either, so it is counted ([#mistypedPutRefusals]) and reported by a
+    /// throttled WARN: the first refusal of each (key class, value class) pair in full, repeats summarised. The line names the two types and the
+    /// key's class, never the key's content or the value.
+    private void reportMistypedPutRefusal(K key, Object incoming) {
+        if (key instanceof ValueTypedKey typed && mistypesValue(key, incoming)) {
+            var refusals = mistypedPutRefusals.incrementAndGet();
+
+            mistypedPutWarning.report(List.of(key.getClass(), incoming.getClass()),
+                                      () -> "Refused a put under a " + key.getClass()
+                                                                          .getSimpleName()
+                                           + " key: it takes " + typed.valueType()
+                                                                      .getSimpleName()
+                                           + ", the value is a " + incoming.getClass()
+                                                                           .getSimpleName()
+                                           + " (refusals: " + refusals
+                                           + ")");
+        }
+    }
+
+    /// How many plain `Put`s this replica has refused for the type of their value (see [#reportMistypedPutRefusal]). A put that the key or a
+    /// marked value already drops, whatever its type, is not counted.
+    public long mistypedPutRefusals() {
+        return mistypedPutRefusals.get();
     }
 
     /// The throttled WARN behind [#reportStaleEpochRefusal], for tests and diagnostics.

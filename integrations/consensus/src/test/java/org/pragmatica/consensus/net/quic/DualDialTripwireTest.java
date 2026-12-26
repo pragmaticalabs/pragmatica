@@ -86,8 +86,7 @@ class DualDialTripwireTest {
                          .containsExactly(1L, 1L);
     }
 
-    @Disabled("M-02: enable when exactly one end of a pair dials after a link loss (or delete the pair if the overhaul "
-              + "keeps dual dial and arbitrates it). Today red: both ends dial on the same tick.")
+    @Disabled("#4784: enable when only one end of a pair dials after a link loss")
     @Test
     void reconciler_atMostOneEndDials_afterALinkLoss() {
         var dials = dialsOnTheTickAfterALinkLoss();

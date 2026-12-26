@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner.DrainState;
 import org.pragmatica.aether.deployment.cluster.NodeReplacementPlanner.Effect;
@@ -24,6 +25,7 @@ import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Result;
+import org.pragmatica.testlogging.LogCapture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -58,12 +60,20 @@ class NodeReplacementReconcilerTest {
         boolean decommissioned;
         boolean handoffSettled = true;
         boolean oldInstanceGone;
+        boolean drainMayStillRun = false;
+        boolean newWasMember;
         String reapFailure = "";
         EffectResult retireResult = new EffectResult.Done();
         EffectResult terminateResult = new EffectResult.Done();
         EffectResult provisionResult = new EffectResult.Done();
         Promise<EffectResult> provisionPending;
         boolean commitNeverAnswers;
+        boolean commitRefused;
+        int commitAttempts;
+        /// Flips the drain block on every observation, this many times: a planner that never comes to rest.
+        int drainBlockFlips;
+        /// The leader is deposed by the commit that reaches this phase.
+        NodeReplacementPhase leaderLostOn;
         Promise<EffectResult> drainPending;
         boolean provisionedSoNewJoins = true;
         Result<String> resolution = Result.success("docker");
@@ -82,6 +92,11 @@ class NodeReplacementReconcilerTest {
 
         @Override
         public Promise<Boolean> commit(NodeId original, NodeReplacementValue expected, NodeReplacementValue next) {
+            commitAttempts++;
+            if (commitRefused) {
+                return Promise.success(false);
+            }
+
             if (commitNeverAnswers) {
                 return Promise.promise();
             }
@@ -91,6 +106,7 @@ class NodeReplacementReconcilerTest {
             }
 
             records.put(original, next);
+            leader = leader && next.phase() != leaderLostOn;
             phases.add(next.phase());
             announcements.add(next.phase() + (next.reason().isEmpty() ? "" : "(" + next.reason() + ")"));
 
@@ -99,6 +115,11 @@ class NodeReplacementReconcilerTest {
 
         @Override
         public Observation observe(NodeId original, NodeReplacementValue record) {
+            if (drainBlockFlips > 0) {
+                drainBlockFlips--;
+                drainBlocked = drainBlocked.isEmpty() ? "floor" : "";
+            }
+
             return new Observation(clock.get(),
                                    oldAlive,
                                    newKnown,
@@ -116,7 +137,9 @@ class NodeReplacementReconcilerTest {
                                    drainRefusal,
                                    oldInstanceGone,
                                    reapFailure,
-                                   "");
+                                   "",
+                                   drainMayStillRun,
+                                   newWasMember);
         }
 
         @Override
@@ -469,6 +492,29 @@ class NodeReplacementReconcilerTest {
         assertThat(model.announcements).anyMatch(text -> text.equals("DRAINING_OLD"));
     }
 
+    /// #4715: the record tells the next leader whether the old node left with its drain unfinished. The planner holds nothing itself: the retirement asks
+    /// the drain gate.
+    @Test
+    void theRetirementRecord_saysWhetherTheDrainWasUnfinished() {
+        assertThat(retirementAnnouncements(true)).contains("RETIRING_OLD(" + NodeReplacementPlanner.DRAIN_UNFINISHED + ")");
+        assertThat(retirementAnnouncements(false)).contains("RETIRING_OLD");
+    }
+
+    private static List<String> retirementAnnouncements(boolean drainMayStillRun) {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.DRAINING_OLD);
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newVoter = true;
+        model.oldVoter = false;
+        model.oldAlive = false;
+        model.drainMayStillRun = drainMayStillRun;
+        driver(model).reconcile().await();
+
+        return model.announcements;
+    }
+
     /// Addition 1: a dead old node is never drained. At EVERY phase the old node may be dead; whatever the phase, the
     /// replacement reaches DONE without a DRAIN_OLD effect.
     @Test
@@ -507,6 +553,8 @@ class NodeReplacementReconcilerTest {
             var first = driver(model);
 
             model.begin(NodeReplacementPhase.PROVISIONING);
+            // One tick can walk several phases, so the drop is tied to the commit that reaches the phase.
+            model.leaderLostOn = crashAt;
             for (int tick = 0; tick < 60 && model.records.get(OLD).phase() != crashAt; tick++) {
                 first.reconcile().await();
                 model.clusterProgresses();
@@ -517,6 +565,7 @@ class NodeReplacementReconcilerTest {
             model.leader = false;
             first.reconcile().await();
             assertThat(model.records.get(OLD).phase()).as("a non-leader changes nothing at %s", crashAt).isEqualTo(crashAt);
+            model.leaderLostOn = null;
             model.leader = true;
             runToTerminal(model, driver(model));
 
@@ -570,6 +619,33 @@ class NodeReplacementReconcilerTest {
         assertThat(model.records.get(OLD).reason()).contains("not confirmed terminated").contains("still listed at the provider after terminate");
         assertThat(model.phases).doesNotContain(NodeReplacementPhase.DONE);
         assertThat(model.announcements.getLast()).startsWith("FAILED_KEPT_BOTH");
+    }
+
+    /// am8: the time the drain gate holds the old node does not count toward the retiring budget. A leader that takes over reads the deadline
+    /// from the record, so it still has the full budget when the gate lets go, and the hold costs no commit per tick.
+    @Test
+    void retirementHeldByTheDrainGate_keepsItsFullBudget_forTheNextLeaderToo_withoutACommitPerTick() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.RETIRING_OLD);
+        model.retireResult = new EffectResult.Deferred("termination waits for the drain");
+        model.drainMayStillRun = true;
+        for (int tick = 0; tick < 1_000; tick++) {
+            driver(model).reconcile().await();
+            model.clock.addAndGet(100);
+        }
+
+        assertThat(model.phases).as("held for ten budgets: never FAILED_KEPT_BOTH").containsOnly(NodeReplacementPhase.RETIRING_OLD);
+        assertThat(model.commitAttempts).as("commits in 100 s of 1000 ticks").isLessThanOrEqualTo(4);
+
+        model.drainMayStillRun = false;
+        model.clock.addAndGet(TIMINGS.retiringMs() - 200);
+        driver(model).reconcile().await();
+        assertThat(model.records.get(OLD).phase()).as("a new leader, just inside the budget that starts at the release").isEqualTo(NodeReplacementPhase.RETIRING_OLD);
+
+        model.clock.addAndGet(60_000);
+        driver(model).reconcile().await();
+        assertThat(model.records.get(OLD).phase()).as("the provider never deletes").isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
     }
 
     @Test
@@ -661,9 +737,9 @@ class NodeReplacementReconcilerTest {
         assertThat(model.effects).contains("PROVISION", "DRAIN_OLD", "RETIRE_OLD");
     }
 
-    /// A failed worker canary has no seat to swap back: the replacement is given up while the original still serves.
+    /// A failed worker canary has no seat to swap back: the decision is committed, then the replacement is given up while the original still serves.
     @Test
-    void workerCanaryFailure_rollsBackWithoutReverting_andTerminatesTheReplacement() {
+    void workerCanaryFailure_commitsTheRollback_thenTerminatesTheReplacement() {
         var model = workerModel();
 
         model.records.put(OLD, new NodeReplacementValue(NEW, "worker", NodeReplacementPhase.CANARY, model.clock.get() + 300, "src", "3.0.0", "CTM", 0, "", 0L));
@@ -672,7 +748,8 @@ class NodeReplacementReconcilerTest {
         model.newVersion = "2.0.0";
         runToTerminal(model, driver(model));
 
-        assertThat(distinct(model.phases)).containsExactly(NodeReplacementPhase.ROLLED_BACK);
+        assertThat(distinct(model.phases)).containsExactly(NodeReplacementPhase.REVERTING,
+                                                           NodeReplacementPhase.ROLLED_BACK);
         assertThat(model.effects).contains("TERMINATE_REPLACEMENT");
         assertThat(model.oldAlive).isTrue();
     }
@@ -697,8 +774,9 @@ class NodeReplacementReconcilerTest {
     // ---- v-2008 round: B4 / B5 / N3 / N4 ------------------------------------------------------------------------------
 
     @Test
-    void defaultTimings_giveTheCanaryANonZeroWait() {
-        assertThat(Timings.parse("").canaryWaitMs()).as("a canary that passes on its first look certifies a corpse").isGreaterThan(0);
+    void defaultTimings_holdTheCanaryForThirtySeconds() {
+        assertThat(Timings.parse("").canaryWaitMs()).as("longer than the default suspect timeout, so a silent death is seen")
+                                                    .isEqualTo(30_000L);
     }
 
     /// B5: the replacement dies silently right after the swap. The canary holds for its wait and sees the death: the original
@@ -804,8 +882,8 @@ class NodeReplacementReconcilerTest {
         assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.ROLLED_BACK);
     }
 
-    /// B4: an effect that has not answered is not run again by the next tick, however late it is, and an answer that comes in
-    /// after the phase deadline still advances the record: a VM that is coming up is never reported as a rollback.
+    /// B4: an effect that has not answered is not run again by the next tick, however late it is. An answer that comes in after
+    /// the join deadline too still records JOINING, and the same run then rolls back, as the next tick did before.
     @Test
     void pendingProvision_isNotReopenedByLaterTicks_andALateAnswerStillAdvances() {
         var model = new Model();
@@ -825,7 +903,39 @@ class NodeReplacementReconcilerTest {
         model.provisionPending.succeed(new EffectResult.Done());
         first.await();
 
-        assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.JOINING);
+        // The same run goes on from JOINING, whose deadline has passed by then, as the next tick did before.
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.JOINING, NodeReplacementPhase.ROLLED_BACK);
+        assertThat(model.effects).containsExactly("PROVISION", "TERMINATE_REPLACEMENT");
+    }
+
+    /// The late answer that matters in a real cluster: after the provisioning deadline and still inside the join deadline.
+    @Test
+    void lateProvisionAnswer_insideTheJoinDeadline_goesOnToTheCanary() {
+        var model = new Model();
+        var timings = new Timings(10_000, 120_000, 10_000, 10_000, 2_000, 10_000, 10_000);
+        var driver = NodeReplacementReconciler.nodeReplacementReconciler(model, timings);
+
+        model.begin(NodeReplacementPhase.PROVISIONING);
+        model.provisionPending = Promise.promise();
+        var first = driver.reconcile();
+
+        model.clock.addAndGet(60_000);
+        driver.reconcile().await();
+
+        assertThat(model.records.get(OLD).phase()).as("no rollback while the provider has not answered").isEqualTo(NodeReplacementPhase.PROVISIONING);
+
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newCaughtUp = true;
+        model.oldVoter = false;
+        model.newVoter = true;
+        model.provisionPending.succeed(new EffectResult.Done());
+        first.await();
+
+        // CANARY is committed again with a marker while its wait runs, so only the distinct phases are fixed.
+        assertThat(distinct(model.phases)).containsExactly(NodeReplacementPhase.JOINING,
+                                                           NodeReplacementPhase.SWAPPING,
+                                                           NodeReplacementPhase.CANARY);
         assertThat(model.effects).containsExactly("PROVISION");
     }
 
@@ -892,6 +1002,120 @@ class NodeReplacementReconcilerTest {
         }
 
         assertThat(model.records.get(OLD).phase()).as("the second tick ran and committed").isEqualTo(NodeReplacementPhase.JOINING);
+    }
+
+    /// #2221: a committed phase edge is planned from at once; one reconcile walks every edge that is already due.
+    @Test
+    void phaseEdgesThatAreAlreadyDue_areAllCommittedByOneReconcile() {
+        var model = caughtUpAndSwapped();
+
+        driver(model).reconcile().await();
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.SWAPPING,
+                                                 NodeReplacementPhase.CANARY,
+                                                 NodeReplacementPhase.DRAINING_OLD);
+        assertThat(model.effects).containsExactly("DRAIN_OLD");
+    }
+
+    @Test
+    void aPlannerThatNeverRests_isStoppedAtTheBound_andGoesOnAtTheNextTick() {
+        var model = new Model();
+        var driver = driver(model);
+
+        model.records.put(OLD, new NodeReplacementValue(NEW, "core", NodeReplacementPhase.DRAINING_OLD, model.clock.get() + 10_000, "src", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        model.newKnown = true;
+        model.newAlive = true;
+        model.drainBlockFlips = 9;
+        try (var warnings = LogCapture.capture(NodeReplacementReconciler.class, Level.WARN, false)) {
+            driver.reconcile().await();
+
+            assertThat(model.phases).hasSize(8);
+
+            driver.reconcile().await();
+
+            assertThat(model.phases).hasSize(9);
+
+            model.drainBlockFlips = 40;
+            driver.reconcile().await();
+
+            assertThat(model.phases).hasSize(17);
+            assertThat(warnings.messages()).filteredOn(message -> message.endsWith("Reported once"))
+                      .hasSize(1);
+        }
+    }
+
+    @Test
+    void leadershipLostWithTheCommit_endsTheRun() {
+        var model = caughtUpAndSwapped();
+
+        model.leaderLostOn = NodeReplacementPhase.SWAPPING;
+        driver(model).reconcile().await();
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.SWAPPING);
+    }
+
+    @Test
+    void refusedCommit_isNotFollowedByAnotherRound() {
+        var model = caughtUpAndSwapped();
+
+        model.commitRefused = true;
+        driver(model).reconcile().await();
+
+        assertThat(model.commitAttempts).isEqualTo(1);
+    }
+
+    /// #2221: a commit without an answer is not an accepted one. The run for that record ends there; the next tick goes on.
+    @Test
+    void unansweredCommit_isNotFollowedByAnotherRound_andTheNextTickGoesOn() {
+        var model = caughtUpAndSwapped();
+        var driver = NodeReplacementReconciler.nodeReplacementReconciler(model, TIMINGS, org.pragmatica.lang.io.TimeSpan.timeSpan(200).millis());
+
+        model.commitNeverAnswers = true;
+        driver.reconcile().await(org.pragmatica.lang.io.TimeSpan.timeSpan(10).seconds());
+
+        assertThat(model.commitAttempts).isEqualTo(1);
+        assertThat(model.effects).isEmpty();
+
+        model.commitNeverAnswers = false;
+        for (int attempt = 0; attempt < 200 && model.phases.isEmpty(); attempt++) {
+            driver.reconcile().await(org.pragmatica.lang.io.TimeSpan.timeSpan(10).seconds());
+            sleepBriefly();
+        }
+
+        assertThat(model.phases).containsExactly(NodeReplacementPhase.SWAPPING,
+                                                 NodeReplacementPhase.CANARY,
+                                                 NodeReplacementPhase.DRAINING_OLD);
+    }
+
+    /// The immediate round runs inside the same guard as the first: a tick arriving while its effect is pending does nothing.
+    @Test
+    void effectStartedByAnImmediateRound_isNotReopenedByTheNextTick() {
+        var model = caughtUpAndSwapped();
+        var driver = driver(model);
+
+        model.oldInstanceGone = false;
+        model.drainPending = Promise.promise();
+        var first = driver.reconcile();
+
+        driver.reconcile().await();
+
+        assertThat(model.effects).containsExactly("DRAIN_OLD");
+
+        model.drainPending.succeed(new EffectResult.Done());
+        first.await();
+    }
+
+    private static Model caughtUpAndSwapped() {
+        var model = new Model();
+
+        model.begin(NodeReplacementPhase.JOINING);
+        model.newKnown = true;
+        model.newAlive = true;
+        model.newCaughtUp = true;
+        model.newVoter = true;
+        model.oldVoter = false;
+
+        return model;
     }
 
     private static void sleepBriefly() {
@@ -1040,7 +1264,8 @@ class NodeReplacementReconcilerTest {
         model.oldVoter = false;
         driver(model).reconcile().await();
 
-        assertThat(model.records.get(OLD).phase()).as("the applied removal ends the swap").isEqualTo(NodeReplacementPhase.CANARY);
+        assertThat(model.phases).as("the applied removal ends the swap, and the canary is already due to drain")
+                                .containsExactly(NodeReplacementPhase.CANARY, NodeReplacementPhase.DRAINING_OLD);
     }
 
     /// Rulings :401: the add installed and the replacement died before the removal. The swap is not kept both: the voter
@@ -1082,6 +1307,127 @@ class NodeReplacementReconcilerTest {
                                 .doesNotContain(NodeReplacementPhase.REVERTING, NodeReplacementPhase.ROLLED_BACK);
         assertThat(model.records.get(OLD).phase()).isEqualTo(NodeReplacementPhase.FAILED_KEPT_BOTH);
         assertThat(model.oldVoter).as("the removed original is never seated again").isFalse();
+    }
+
+    /// am9: the rollback waits for the drain of the replacement, which turns ready meanwhile. The decision stands: the old node is not drained too.
+    @Test
+    void aWorkerCanaryRollback_thatWaitsForTheReplacementsDrain_isCommitted_andNeverGoesOnToDrainTheOldNode() {
+        var model = rollbackThatWaits(NodeReplacementPhase.CANARY, "worker");
+
+        model.newReady = true;
+        waitingPasses(model, 5);
+
+        assertThat(model.phases).as("%s", model.announcements).containsExactly(NodeReplacementPhase.REVERTING);
+        assertThat(model.effects).doesNotContain("DRAIN_OLD");
+
+        model.terminateResult = new EffectResult.Done();
+        driver(model).reconcile().await();
+
+        assertThat(model.announcements).containsExactly("REVERTING(canary deadline)", "ROLLED_BACK(canary deadline)");
+    }
+
+    /// The same for a core whose swap ran out before the add: a record left in SWAPPING would still authorize the swap.
+    @Test
+    void aCoreSwapRollback_thatWaitsForTheReplacementsDrain_isCommitted_andNoLaterSwapDrainsTheOldNode() {
+        var model = rollbackThatWaits(NodeReplacementPhase.SWAPPING, "core");
+
+        model.newVoter = true;
+        model.oldVoter = false;
+        waitingPasses(model, 5);
+
+        assertThat(model.phases).as("%s", model.announcements)
+                                .startsWith(NodeReplacementPhase.REVERTING)
+                                .doesNotContain(NodeReplacementPhase.CANARY, NodeReplacementPhase.DRAINING_OLD);
+        assertThat(model.effects).doesNotContain("DRAIN_OLD");
+    }
+
+    /// The wait outlasts the deadline of the committed rollback: a roster that is unsettled at that moment holds it, it does not fail it.
+    @Test
+    void aCoreRollback_thatWaitedPastItsDeadline_isHeldByAnUnsettledRoster_thenRollsBack() {
+        var model = rollbackThatWaits(NodeReplacementPhase.SWAPPING, "core");
+
+        model.clock.addAndGet(TIMINGS.swappingMs() + 1);
+        model.settled = false;
+        waitingPasses(model, 2);
+        model.settled = true;
+        model.terminateResult = new EffectResult.Done();
+        driver(model).reconcile().await();
+
+        assertThat(model.announcements).containsExactly("REVERTING(swap deadline)", "ROLLED_BACK(swap deadline)");
+    }
+
+    /// am9, before the roster has settled: a replacement that left while it joined comes back while its termination waits for its drain. It never swaps in.
+    @Test
+    void aCoreJoinRollback_onAnUnsettledRoster_isCommitted_andAReplacementThatComesBackNeverSwapsIn() {
+        var model = knownOnAnUnsettledRoster(NodeReplacementPhase.JOINING, 10_000);
+
+        model.newAlive = false;
+        model.newWasMember = true;
+        model.terminateResult = new EffectResult.Deferred("termination waits for the drain");
+        driver(model).reconcile().await();
+        model.newCaughtUp = true;
+        waitingPasses(model, 3);
+        model.settled = true;
+        waitingPasses(model, 3);
+
+        assertThat(model.phases).as("%s", model.announcements).containsExactly(NodeReplacementPhase.REVERTING);
+        assertThat(model.effects).doesNotContain("DRAIN_OLD");
+
+        model.terminateResult = new EffectResult.Done();
+        driver(model).reconcile().await();
+
+        assertThat(model.announcements).containsExactly("REVERTING(replacement died while joining)", "ROLLED_BACK(replacement died while joining)");
+    }
+
+    /// am7 (3): a replacement that never became a member has no drain, so an unsettled roster does not hold its deletion.
+    @Test
+    void aReplacementThatNeverBecameAMember_isDeletedAtOnce_onAnUnsettledRosterToo() {
+        for (var phase : EnumSet.of(NodeReplacementPhase.PROVISIONING, NodeReplacementPhase.JOINING)) {
+            var model = knownOnAnUnsettledRoster(phase, -1);
+
+            driver(model).reconcile().await();
+
+            assertThat(model.phases).as("%s", phase).containsExactly(NodeReplacementPhase.ROLLED_BACK);
+            assertThat(model.effects).as("%s", phase).containsExactly("TERMINATE_REPLACEMENT");
+        }
+    }
+
+    /// A core replacement that membership knows, before the add, on a roster that has not settled.
+    private static Model knownOnAnUnsettledRoster(NodeReplacementPhase phase, long remainingMs) {
+        var model = new Model();
+
+        model.records.put(OLD,
+                          new NodeReplacementValue(NEW, "core", phase, model.clock.get() + remainingMs, "src", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        model.newKnown = true;
+        model.settled = false;
+
+        return model;
+    }
+
+    /// Past the deadline of `phase` with a replacement that is up and not ready: the rollback is asked and deferred.
+    private static Model rollbackThatWaits(NodeReplacementPhase phase, String role) {
+        var model = new Model();
+
+        model.records.put(OLD, new NodeReplacementValue(NEW, role, phase, model.clock.get() - 1, "src", "", NodeReplacementValue.MODE_CTM, 0, "", 0L));
+        model.oldVoter = "core".equals(role);
+        model.newVoter = false;
+        model.newCaughtUp = true;
+        model.newReady = false;
+        model.terminateResult = new EffectResult.Deferred("termination waits for the drain");
+        waitingPasses(model, 1);
+        assertThat(model.effects).containsOnly("TERMINATE_REPLACEMENT");
+
+        return model;
+    }
+
+    /// The model drops a replacement it is asked to terminate; one whose drain still waits is up.
+    private static void waitingPasses(Model model, int count) {
+        for (int pass = 0; pass < count; pass++) {
+            model.newKnown = true;
+            model.newAlive = true;
+            driver(model).reconcile().await();
+            model.clock.addAndGet(100);
+        }
     }
 
     /// C-RV-2 keeps the core revert BEFORE the remove: with the original still seated, a REVERTING pairing holds while the

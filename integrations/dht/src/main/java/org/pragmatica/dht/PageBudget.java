@@ -117,7 +117,8 @@ public record PageBudget(long bytes) {
 
     /// The bytes an entry costs in a page, by the same measure as [KeyStamp#transferBytes].
     public static long transferBytes(DHTMessage.KeyValue entry) {
-        return (long) entry.key().length + entry.value().length + KeyStamp.ENTRY_OVERHEAD_BYTES;
+        return (long) entry.key().length + entry.value().length + entry.version()
+                                                                       .writerLength() + KeyStamp.ENTRY_OVERHEAD_BYTES;
     }
 
     /// The transfer size of a batch of entries.

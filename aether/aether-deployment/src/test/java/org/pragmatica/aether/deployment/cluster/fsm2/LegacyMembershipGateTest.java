@@ -20,6 +20,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.KvRemove;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.Settlement;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput.SuspicionReported;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.ActivationDirectiveKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DirectiveReceiptKey;
@@ -61,6 +62,7 @@ import static org.pragmatica.lang.Option.some;
 /// A node whose committed membership record says it departed is never a member again for the legacy departure path: no join, liveness window or
 /// rebuild re-admits it, and the path records the departure of what it still holds of the node.
 class LegacyMembershipGateTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId SELF = node("core-1");
     private static final NodeId B = node("core-2");
     private static final NodeId C = node("core-3");
@@ -343,9 +345,10 @@ class LegacyMembershipGateTest {
     }
 
     /// Failing input: a worker's removal retired everything the legacy path held of it, then its record reaches a later phase; a new DEPARTED
-    /// row is written, and nothing removes it.
+    /// row is written, and nothing removes it. The retirement itself waits for the worker's stop bound (#3374).
     @Test
     void retiredWorker_isNotRemovedAgain() {
+        var stopBound = ClusterTimeouts.clusterTimeouts().workerStopBound().nanos();
         var directive = ActivationDirectiveKey.activationDirectiveKey(WORKER);
         var row = NodeDepartureKey.nodeDepartureKey(WORKER);
         var rig = Rig.activated(record(SELF, NodePhase.ACTIVE),
@@ -354,6 +357,10 @@ class LegacyMembershipGateTest {
 
         rig.step(record(WORKER, NodePhase.DEPARTED));
         rig.commitLastRow(WORKER);
+        rig.advance(stopBound - 1);
+        rig.reconcile(1);
+        assertThat(List.of(rig.removals(row), rig.removals(directive))).as("held until the worker's stop bound").containsExactly(0L, 0L);
+        rig.advance(1);
         rig.reconcile(1);
         assertThat(List.of(rig.removals(row), rig.removals(directive))).as("precondition: the worker is retired").containsExactly(1L, 1L);
         rig.step(new KvRemove(row));
@@ -483,7 +490,7 @@ class LegacyMembershipGateTest {
 
     private static KvPut targetOf(int instances) {
         return new KvPut(SliceTargetKey.sliceTargetKey(ARTIFACT.base()),
-                         new SliceTargetValue(ARTIFACT.version(), instances, 1, none(), "CORE_ONLY", WALL));
+                         new SliceTargetValue(ARTIFACT.version(), instances, 1, TARGET_OWNER, "CORE_ONLY", WALL));
     }
 
     private static ClusterInput listing(NodeId node) {

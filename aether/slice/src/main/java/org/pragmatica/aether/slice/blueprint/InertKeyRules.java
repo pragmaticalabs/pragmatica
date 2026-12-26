@@ -123,9 +123,8 @@ public sealed interface InertKeyRules {
                             keyId,
                             "encryption_key_id '" + keyId
                            + "' has no runtime effect — every stream is written through a single, shared "
-                           + "segment sink with no encryptor wired to it (tracked as #253: BlockEncryptor has "
-                           + "no production key source). Remove the key; it does not protect this stream's "
-                           + "data at rest.");
+                           + "segment sink with no encryptor wired to it (a key per stream is tracked as "
+                           + "#4772). Remove the key; it does not protect this stream's data at rest.");
     }
 
     private static Option<InertKey> inertCompression(StreamConfig config) {

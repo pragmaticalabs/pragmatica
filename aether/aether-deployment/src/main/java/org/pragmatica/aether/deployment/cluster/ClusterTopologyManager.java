@@ -38,6 +38,7 @@ import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.messaging.MessageReceiver;
 
 
@@ -275,6 +276,35 @@ public interface ClusterTopologyManager extends TopologyManager {
         return org.pragmatica.lang.Unit.unit();
     }
 
+    default org.pragmatica.lang.Unit setOrderedDrains(OrderedDrains drains) {
+        return org.pragmatica.lang.Unit.unit();
+    }
+
+    /// #4761: the drains the leader has ordered. No automatic deletion of a node's machine goes ahead while its drain may
+    /// still be running.
+    interface OrderedDrains {
+        /// Ordered to drain, no report of its end yet, and the drain's time limit has not passed.
+        boolean mayStillRun(NodeId node);
+        /// The machine is gone or the node joined again: a later holder of the id starts without this order.
+        void forget(NodeId node);
+        /// The committed record says that the node left with its drain unfinished: without a time of its own for the command, the time limit
+        /// starts now, once.
+        void leftUnfinished(NodeId node);
+
+        OrderedDrains NONE = new OrderedDrains() {
+            @Override
+            public boolean mayStillRun(NodeId node) {
+                return false;
+            }
+
+            @Override
+            public void forget(NodeId node) {}
+
+            @Override
+            public void leftUnfinished(NodeId node) {}
+        };
+    }
+
     /// E4 (#3413): where the manager reads the committed drain ledger. Unset, no ledger is read and E4 reads nothing.
     default org.pragmatica.lang.Unit setDrainLedgerReader(Supplier<Option<DrainLedger>> reader) {
         return org.pragmatica.lang.Unit.unit();
@@ -292,9 +322,10 @@ public interface ClusterTopologyManager extends TopologyManager {
 
     /// #2062 (owner ruling 28992d91b): an OPERATOR clears ONE mark, by node id, after verifying at the provider and terminating the instance by hand.
     /// `attestedInstance` is the provider instance id the operator terminated (or `unknown`). Before it clears, the manager asks the node's source provider
-    /// twice: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and, when an id is given, for that INSTANCE by
-    /// id (so an instance the provider shows without the node's labels is not missed). Either showing an instance that is not terminated, or either read
-    /// failing (a not-found for the id is an answer), REFUSES the clear (fail closed) unless `force`, which overrides both and is recorded in the event
+    /// two ways: for the node's LABELLED instances (so a wrong or `unknown` id does not hide a listed instance) and by id (so an instance the provider shows
+    /// without the node's labels is not missed): the instance the node's capacity reservation records, also when the operator attests `unknown` (#2146), and,
+    /// when that one is gone or none is recorded, the instance the operator names. Any of them showing an instance that is not terminated, or a read
+    /// failing (a not-found for the id is an answer), REFUSES the clear (fail closed) unless `force`, which overrides them and is recorded in the event
     /// with the provider state seen. An EXTERNAL node has no provider of ours to ask: refused unless `force`. Also refused, with nothing cleared: no mark, a
     /// node that shows life, a mark that changed since it was read, a manager that is not the active leader. A clear writes the exact mark it read, so a mark
     /// of a later incarnation survives it, and closes the open warning cluster-wide. The mark delete is the LAST durable step: the capacity return and, when
@@ -650,7 +681,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis);
+                                                                         Time::millis);
     }
 
     /// Membership v2 / B5b production factory. Wires the leader's DRAIN command channel:
@@ -684,7 +715,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          drainSink,
                                                                          drainCommandClear,
                                                                          autoHealStateReader,
@@ -730,7 +761,7 @@ public interface ClusterTopologyManager extends TopologyManager {
                                                                          clusterConfigReader,
                                                                          commandApplier,
                                                                          phaseSupplier,
-                                                                         System::currentTimeMillis,
+                                                                         Time::millis,
                                                                          drainSink,
                                                                          drainCommandClear,
                                                                          resolvedLocalConfig,

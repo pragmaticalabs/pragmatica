@@ -39,6 +39,7 @@ import org.pragmatica.aether.resource.artifact.ArtifactStore;
 import org.pragmatica.aether.slice.SliceManifest;
 import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.blueprint.ExpandedBlueprint;
+import org.pragmatica.aether.slice.blueprint.ResolvedSlice;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.http.SecurityOverrideApplier;
 import org.pragmatica.aether.http.handler.HttpRouteDefinition;
@@ -67,6 +68,8 @@ import org.pragmatica.cluster.state.kvstore.KVCommand;
 import org.pragmatica.cluster.state.kvstore.StructuredKey;
 import org.pragmatica.cluster.state.kvstore.VersionFenced;
 import org.pragmatica.cluster.state.kvstore.KVStore;
+import org.pragmatica.cluster.state.kvstore.LeaderKey;
+import org.pragmatica.cluster.state.kvstore.LeaderValue;
 import org.pragmatica.config.ConfigurationProvider;
 import org.pragmatica.config.LayeredConfigProvider;
 import org.pragmatica.config.NamedConfigProvider;
@@ -95,6 +98,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import org.assertj.core.api.InstanceOfAssertFactories;
 
+import static org.pragmatica.aether.update.DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /// #542 — the deploy-time single-migrator gate.
@@ -134,6 +138,7 @@ class BlueprintPublishOwnershipTest {
     @BeforeEach
     void setUp() throws IOException {
         store = new TestKVStore();
+        store.commitLeader();
         cluster = new TestClusterNode(store);
         sliceJar = writeSliceJar();
     }
@@ -212,6 +217,56 @@ class BlueprintPublishOwnershipTest {
 
             assertThat(recordedOwner()).as("a non-migrating blueprint neither claims nor disturbs the record")
                                        .isEqualTo(OTHER_COORDS);
+        }
+    }
+
+    /// The application that the committed target names holds the slice, so a publish of another application is refused before anything is stored.
+    @Nested
+    class SliceTargetOwnedByAnApplication {
+        /// Red when: a publish takes over a slice that another application owns.
+        @Test
+        void publishDsl_isRefusedAndStoresNothing_whenAnotherApplicationOwnsTheSlice() {
+            seedSliceTarget(OTHER_OWNER);
+            seedBlueprint(OTHER_OWNER);
+
+            assertRefusedAndNothingStored(publishDsl(OWNER_COORDS));
+        }
+
+        /// Red when: the publish of a packaged blueprint takes over a slice that another application owns.
+        @Test
+        void publishFromArtifact_isRefusedAndStoresNothing_whenAnotherApplicationOwnsTheSlice() {
+            seedSliceTarget(OTHER_OWNER);
+            seedBlueprint(OTHER_OWNER);
+
+            assertRefusedAndNothingStored(publish(OWNER_COORDS, withoutMigrations(OWNER_COORDS)));
+        }
+
+        @Test
+        void publishDsl_isAccepted_whenTheTargetNamesAnotherVersionOfTheBlueprint() {
+            seedSliceTarget(OWNER);
+
+            publishDsl(OWNER_UPGRADE_COORDS).onFailure(BlueprintPublishOwnershipTest::failOnUnexpectedFailure);
+        }
+
+        private void seedSliceTarget(BlueprintId owner) {
+            store.processCommand(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(SLICE.base()),
+                                                     SliceTargetValue.sliceTargetValue(SLICE.version(), 3, owner)));
+        }
+
+        private void seedBlueprint(BlueprintId id) {
+            store.processCommand(new KVCommand.Put<>(AppBlueprintKey.appBlueprintKey(id), declaring(id)));
+        }
+
+        private static AppBlueprintValue declaring(BlueprintId id) {
+            var slices = List.of(ResolvedSlice.resolvedSlice(SLICE, 3, false).unwrap());
+
+            return AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(id, slices), 1L);
+        }
+
+        private void assertRefusedAndNothingStored(Result<PublishedBlueprint> published) {
+            published.onSuccess(_ -> Assertions.fail("the publish took over a slice that another application holds"))
+                     .onFailure(cause -> assertThat(cause).isEqualTo(sliceOwnershipConflict(OWNER, Map.of(SLICE.base(), OTHER_OWNER))));
+            assertThat(cluster.batches).as("nothing is stored").isEmpty();
         }
     }
 
@@ -373,23 +428,16 @@ class BlueprintPublishOwnershipTest {
                     .isEqualTo(Option.some(""));
         }
 
-        /// #963 F1 — pins `BlueprintService.confirmOutcomeStart` ITSELF: the retry, not the fence.
+        /// #963 F1: the publish is refused and built again when a terminal of the PREVIOUS apply commits
+        /// between its read and its write.
         ///
-        /// The earlier race test hand-seeded the successor version the retry was supposed to derive,
-        /// so it pinned the applier's fence and left the retry untested — deleting
-        /// `confirmOutcomeStart` outright was **0 red across the whole suite**. That is the
-        /// fixture-supplies-the-thing failure, in the test written to close a race, in a ticket whose
-        /// subject is an unpinned mechanism nobody could see was gone.
+        /// Nothing is seeded in place of what the publish must derive. The cluster node injects the
+        /// terminal while the publish's first transaction is in flight, so that transaction expects an
+        /// outcome that moved. The publish must read again and derive the next version from what it finds.
         ///
-        /// Here nothing is seeded. A terminal for the PREVIOUS apply is injected by the cluster node
-        /// at the moment the publish's first outcome Put is in flight, so that Put is genuinely
-        /// fenced out. The publish must then notice — via a re-read, not a seeded value — re-derive
-        /// against the moved committed version, and win.
-        ///
-        /// Without the retry the record keeps the injected SUCCEEDED and the new apply is
-        /// permanently uncondemnable, which is #963's own defect returning by a different route.
+        /// Red when: the record keeps the injected SUCCEEDED, which leaves the new apply uncondemnable.
         @Test
-        void publish_whoseApplyStartLosesToATerminal_retriesUntilItLands() {
+        void publish_whoseTransactionLosesToATerminal_isBuiltAgainUntilItLands() {
             store.processCommand(new KVCommand.Put<>(AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER),
                                                      AetherValue.DeploymentOutcomeValue.inProgress(1L, 1L)));
             cluster.injectTerminalBeforeNextOutcomeWrite(OWNER);
@@ -401,9 +449,9 @@ class BlueprintPublishOwnershipTest {
                         + "never created the race it claims to pin")
                     .isEqualTo(1);
             assertThat(recordedOutcomeStatus())
-                    .as("the publish's apply-start lost the first round to a terminal for the previous "
-                        + "apply; confirmOutcomeStart must re-read, re-derive and win, or the new apply "
-                        + "is left uncondemnable behind a stale terminal")
+                    .as("the publish lost the first round to a terminal for the previous apply; it must "
+                        + "read again and win, or the new apply is left uncondemnable behind a stale "
+                        + "terminal")
                     .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
@@ -476,18 +524,14 @@ class BlueprintPublishOwnershipTest {
                         + "this node's apply history")
                     .isTrue();
             // #963 F2 — assert the COMMAND, not merely the key. Key-level matching cannot tell the
-            // #963 Put of the apply-start record from the pre-#963 Remove, so reverting this path to
-            // a Remove left this test green: `confirmOutcomeStart` writes the record on a LATER
-            // apply, repairing the end state while silently losing the same-batch property this
-            // test exists to pin. The retry made the system robust in a way that hid the breakage
-            // from the mutation that used to catch it.
-            assertThat(outcomeCommandInSameBatchAs(AppBlueprintKey.appBlueprintKey(OWNER),
-                                                   AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER))
-                               .map(command -> command instanceof KVCommand.Put))
-                    .as("buildAllCommands's outcome write in that batch must be a Put of the apply-start "
-                        + "record — a Remove satisfies the key-level assertion above while leaving the "
-                        + "record to be written outside the guaranteed batch")
-                    .isEqualTo(Option.some(true));
+            // #963 Put of the apply-start record from a Remove of it, and only the Put says that this
+            // attempt started.
+            assertThat(outcomeWrittenWith(AppBlueprintKey.appBlueprintKey(OWNER),
+                                          AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
+                    .as("buildAllCommands's outcome write in the blueprint's transaction must put the apply-start "
+                        + "record — a removal satisfies the key-level assertion above while leaving the "
+                        + "record to be written outside the guaranteed commit")
+                    .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
         @Test
@@ -498,22 +542,18 @@ class BlueprintPublishOwnershipTest {
 
             assertThat(landedInSameBatch(AppBlueprintKey.appBlueprintKey(OWNER),
                                          AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
-                    .as("storeBlueprintWithKey's Put and its DeploymentOutcomeKey Remove must land in "
+                    .as("the DSL publish's AppBlueprintKey and DeploymentOutcomeKey writes must land in "
                         + "the SAME batch")
                     .isTrue();
             // #963 F2 — assert the COMMAND, not merely the key. Key-level matching cannot tell the
-            // #963 Put of the apply-start record from the pre-#963 Remove, so reverting this path to
-            // a Remove left this test green: `confirmOutcomeStart` writes the record on a LATER
-            // apply, repairing the end state while silently losing the same-batch property this
-            // test exists to pin. The retry made the system robust in a way that hid the breakage
-            // from the mutation that used to catch it.
-            assertThat(outcomeCommandInSameBatchAs(AppBlueprintKey.appBlueprintKey(OWNER),
-                                                   AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER))
-                               .map(command -> command instanceof KVCommand.Put))
-                    .as("storeBlueprintWithKey's outcome write in that batch must be a Put of the apply-start "
-                        + "record — a Remove satisfies the key-level assertion above while leaving the "
-                        + "record to be written outside the guaranteed batch")
-                    .isEqualTo(Option.some(true));
+            // #963 Put of the apply-start record from a Remove of it, and only the Put says that this
+            // attempt started.
+            assertThat(outcomeWrittenWith(AppBlueprintKey.appBlueprintKey(OWNER),
+                                          AetherKey.DeploymentOutcomeKey.deploymentOutcomeKey(OWNER)))
+                    .as("the DSL publish's outcome write in the blueprint's transaction must put the apply-start "
+                        + "record — a removal satisfies the key-level assertion above while leaving the "
+                        + "record to be written outside the guaranteed commit")
+                    .isEqualTo(Option.some(DeploymentOutcomeStatus.IN_PROGRESS));
         }
 
         @Test
@@ -581,8 +621,15 @@ class BlueprintPublishOwnershipTest {
     private boolean landedInSameBatch(AetherKey keyA, AetherKey keyB) {
         return cluster.batches
                       .stream()
-                      .anyMatch(batch -> batch.stream().anyMatch(c -> c.key().equals(keyA))
-                                       && batch.stream().anyMatch(c -> c.key().equals(keyB)));
+                      .map(batch -> batch.stream().flatMap(BlueprintPublishOwnershipTest::writtenKeys).toList())
+                      .anyMatch(keys -> keys.contains(keyA) && keys.contains(keyB));
+    }
+
+    /// A transaction writes every key it mutates, not only the one it is addressed by.
+    private static Stream<Object> writtenKeys(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               ? transaction.mutations().stream().map(KVCommand.Mutation::key)
+               : Stream.of(command.key());
     }
 
     private void seedFailedOutcome(BlueprintId id) {
@@ -774,15 +821,24 @@ class BlueprintPublishOwnershipTest {
         };
     }
 
-    /// The outcome-key command riding in the same batch as `blueprintKey`, so a test can assert its
-    /// TYPE rather than only its presence.
-    private Option<KVCommand<AetherKey>> outcomeCommandInSameBatchAs(AetherKey blueprintKey, AetherKey outcomeKey) {
-        return cluster.batches.stream()
-                              .filter(batch -> batch.stream().anyMatch(command -> blueprintKey.equals(command.key())))
-                              .flatMap(batch -> batch.stream().filter(command -> outcomeKey.equals(command.key())))
-                              .findFirst()
-                              .map(Option::some)
-                              .orElseGet(Option::none);
+    /// The status the outcome mutation of the transaction writing `blueprintKey` puts, so a test can
+    /// assert WHAT is written rather than only that the key is touched. Empty for a removal.
+    private Option<DeploymentOutcomeStatus> outcomeWrittenWith(AetherKey blueprintKey, AetherKey outcomeKey) {
+        return Option.from(cluster.batches.stream()
+                                          .flatMap(List::stream)
+                                          .filter(command -> writtenKeys(command).anyMatch(blueprintKey::equals))
+                                          .flatMap(BlueprintPublishOwnershipTest::mutations)
+                                          .filter(mutation -> outcomeKey.equals(mutation.key()))
+                                          .findFirst())
+                     .flatMap(mutation -> mutation.replacement()
+                                                  .filter(value -> value instanceof AetherValue.DeploymentOutcomeValue)
+                                                  .map(value -> ((AetherValue.DeploymentOutcomeValue) value).status()));
+    }
+
+    private static Stream<? extends KVCommand.Mutation<?, ?>> mutations(KVCommand<AetherKey> command) {
+        return command instanceof KVCommand.LeaderTransaction<?, ?> transaction
+               ? transaction.mutations().stream()
+               : Stream.empty();
     }
 
     static final class TestClusterNode implements ClusterNode<KVCommand<AetherKey>> {
@@ -844,13 +900,14 @@ class BlueprintPublishOwnershipTest {
             injectTerminalIfArmed(commands);
 
             return Promise.success(commands.stream()
-                                           .map(command -> (R) store.processCommand(command))
+                                           .map(command -> (R) store.applied(command))
                                            .toList());
         }
 
         private void injectTerminalIfArmed(List<KVCommand<AetherKey>> commands) {
             var touchesOutcome = commands.stream()
-                                         .anyMatch(command -> command.key() instanceof AetherKey.DeploymentOutcomeKey);
+                                         .flatMap(BlueprintPublishOwnershipTest::writtenKeys)
+                                         .anyMatch(key -> key instanceof AetherKey.DeploymentOutcomeKey);
 
             pendingTerminalFor.filter(_ -> touchesOutcome)
                               .onPresent(id -> {
@@ -871,9 +928,15 @@ class BlueprintPublishOwnershipTest {
 
     static final class TestKVStore extends KVStore<AetherKey, AetherValue> {
         private final Map<AetherKey, AetherValue> storage = new HashMap<>();
+        private Option<LeaderValue> leader = Option.none();
 
         TestKVStore() {
             super(null, null, null);
+        }
+
+        /// A [KVCommand.LeaderTransaction] needs a committed leader; without this call the store has none.
+        void commitLeader() {
+            leader = Option.some(new LeaderValue(NodeId.nodeId("test-node").unwrap(), 1));
         }
 
         @Override
@@ -890,8 +953,11 @@ class BlueprintPublishOwnershipTest {
         /// committed stream row must see this double's storage.
         @Override
         public <VV> Option<VV> getTyped(StructuredKey key, Class<VV> valueClass) {
-            return Option.option(storage.get(key))
-                         .filter(valueClass::isInstance)
+            var committed = key == LeaderKey.INSTANCE
+                            ? leader.map(Object.class::cast)
+                            : Option.<Object>option(storage.get(key));
+
+            return committed.filter(valueClass::isInstance)
                          .map(valueClass::cast);
         }
 
@@ -917,8 +983,33 @@ class BlueprintPublishOwnershipTest {
         public <R> List<R> process(Batch<KVCommand<AetherKey>> batch) {
             return batch.commands()
                         .stream()
-                        .map(command -> (R) processCommand(command))
+                        .map(command -> (R) applied(command))
                         .toList();
+        }
+
+        Object applied(KVCommand<AetherKey> command) {
+            return command instanceof KVCommand.LeaderTransaction<AetherKey, ?> transaction
+                   ? transact(transaction)
+                   : processCommand(command);
+        }
+
+        /// Mirrors `KVStore.handleLeaderTransaction` for the leader, the witnesses and the expected values: all of the mutations or none.
+        private KVCommand.TransactionResult transact(KVCommand.LeaderTransaction<AetherKey, ?> transaction) {
+            var accepted = leader.equals(Option.some(transaction.leader()))
+                           && transaction.guards().stream().allMatch(guard -> get(guard.key()).equals(guard.expected()))
+                           && transaction.mutations().stream().allMatch(change -> get(change.key()).equals(change.expected()));
+
+            if (accepted) {
+                transaction.mutations().forEach(this::mutate);
+            }
+
+            return new KVCommand.TransactionResult(transaction.transactionId(), accepted);
+        }
+
+        private void mutate(KVCommand.Mutation<AetherKey, ?> change) {
+            change.replacement()
+                  .onPresent(value -> storage.put(change.key(), (AetherValue) value))
+                  .onEmpty(() -> storage.remove(change.key()));
         }
 
         /// #963 F1 — this double now enforces the applier's successor fence for [VersionFenced]
@@ -927,13 +1018,10 @@ class BlueprintPublishOwnershipTest {
         /// It previously accepted every Put unconditionally, and that omission was load-bearing in
         /// the worst way: it is the exact mechanism `DeploymentOutcomeValue` is fenced by, so every
         /// test in this suite ran against a store that could not reproduce the failure the fence
-        /// exists to prevent. Two mutations were invisible because of it — reverting the successor
-        /// derivation, and deleting `BlueprintService.confirmOutcomeStart` entirely — each leaving
-        /// the whole suite green while breaking the guarantee it is here to pin.
+        /// exists to prevent, and reverting the successor derivation left the whole suite green.
         ///
-        /// A rejected write mutates nothing and does NOT fail the batch it rode in, exactly as the
-        /// real applier behaves, so a fenced-out outcome Put still lets its sibling blueprint Put
-        /// land — which is the state `confirmOutcomeStart` has to detect.
+        /// A rejected plain write mutates nothing and does NOT fail the batch it rode in, exactly as the
+        /// real applier behaves.
         @SuppressWarnings({"unchecked", "rawtypes"})
         Option<AetherValue> processCommand(KVCommand command) {
             return switch (command) {
@@ -1041,6 +1129,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publishFromArtifact_isRefused_whenTheBlueprintDeclaresAStrongStream() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
             var artifactPathCluster = new TestClusterNode(artifactPathStore);
 
             BlueprintService.blueprintService(artifactPathCluster,
@@ -1157,6 +1246,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publish_andPublishFromArtifact_storeIdenticalBindings_forTheSameBlueprint() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
 
             BlueprintService.blueprintService(new TestClusterNode(artifactPathStore),
                                               artifactPathStore,
@@ -1237,6 +1327,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publishFromArtifact_bindsTheValidStream_whenAnotherStreamIsInvalid() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
 
             var published = BlueprintService.blueprintService(new TestClusterNode(artifactPathStore),
                                                               artifactPathStore,
@@ -1272,6 +1363,7 @@ class BlueprintPublishOwnershipTest {
         @Test
         void publishFromArtifact_isRefused_whenTheResourcesTomlDoesNotParse_beforeAnyBatch() {
             var artifactPathStore = new TestKVStore();
+            artifactPathStore.commitLeader();
             var artifactPathCluster = new TestClusterNode(artifactPathStore);
 
             BlueprintService.blueprintService(artifactPathCluster,
@@ -1441,7 +1533,7 @@ class BlueprintPublishOwnershipTest {
 
         private void seedOwnedSliceTarget(Artifact slice) {
             store.processCommand(new KVCommand.Put<>(SliceTargetKey.sliceTargetKey(slice.base()),
-                                                     SliceTargetValue.sliceTargetValue(slice.version(), 1, Option.some(STREAM_APP))));
+                                                     SliceTargetValue.sliceTargetValue(slice.version(), 1, STREAM_APP)));
         }
 
         private Repository streamAppRepository() {

@@ -222,8 +222,9 @@ class SliceTargetWriterOrderingTest {
 
     /// #2662 (CTO caution): a deployment of a blueprint whose later slice has no committed target yet (a register-only publish) creates
     /// that target, as the unfenced writer did. The create expects the target absent and witnesses the deployment's blueprint, so it is
-    /// refused when the blueprint was deleted under it. The first slice's target is UNOWNED here, so only the create's own witness can
-    /// refuse the write.
+    /// refused when the blueprint was deleted under it. The first slice's target names the blueprint, so its own write is witnessed too:
+    /// only the rollback, with that target removed first, is refused by the create's witness alone. A start whose first target is gone is
+    /// not submitted again, because its basis has changed.
     @Nested
     class DeploymentAbsentTarget {
         private static final ArtifactBase SECOND = Artifact.artifact("org.test:second-slice:1.0.0").unwrap().base();
@@ -240,7 +241,7 @@ class SliceTargetWriterOrderingTest {
                                                              AppBlueprintValue.appBlueprintValue(ExpandedBlueprint.expandedBlueprint(OWNER,
                                                                                                                                      List.of(first,
                                                                                                                                              second)), 1L)));
-            commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3)));
+            commit(new KVCommand.Put<AetherKey, AetherValue>(TARGET_KEY, SliceTargetValue.sliceTargetValue(V1, 3, OWNER)));
             manager = DeploymentManager.deploymentManager(node, store);
             manager.activate().await().onFailure(cause -> Assertions.fail(cause.message()));
         }
@@ -262,11 +263,27 @@ class SliceTargetWriterOrderingTest {
             var started = async(this::start);
 
             node.awaitHeld();
+            commit(new KVCommand.Remove<>(TARGET_KEY));
+            commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
+            node.commitAllAsTheyArrive();
+
+            assertThat(committedTarget()).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
+            assertThat(target(SECOND_KEY)).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
+            assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
+        }
+
+        /// The first slice's target outlives its blueprint here: the start is refused for that orphan, and creates nothing beside it.
+        @Test
+        void start_targetAbsent_firstTargetOrphanedByTheDelete_createsNoTarget() {
+            var started = async(this::start);
+
+            node.awaitHeld();
             commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
             node.commitAllAsTheyArrive();
 
             assertThat(target(SECOND_KEY)).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
-            assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.BlueprintAbsent.class);
+            assertThat(committedTarget().map(SliceTargetValue::currentVersion)).as("the orphan is not moved").isEqualTo(Option.some(V1));
+            assertThat(failure(started.join())).isInstanceOf(SliceTargetFenceError.OrphanTarget.class);
         }
 
         /// The second slice ran no version before the rollout, so the only version it can be re-created at is the one its blueprint names,
@@ -289,6 +306,7 @@ class SliceTargetWriterOrderingTest {
         void rollback_targetAbsent_blueprintDeleteCommitsFirst_createsNoTarget_andEnds() {
             var deploymentId = startedDeployment();
 
+            commit(new KVCommand.Remove<>(TARGET_KEY));
             commit(new KVCommand.Remove<>(SECOND_KEY));
 
             var rolled = async(() -> manager.rollback(deploymentId));
@@ -297,6 +315,7 @@ class SliceTargetWriterOrderingTest {
             commit(new KVCommand.Remove<>(BLUEPRINT_KEY));
             node.commitAllAsTheyArrive();
 
+            assertThat(committedTarget()).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(target(SECOND_KEY)).as("no target is created for a deleted blueprint").isEqualTo(Option.none());
             assertThat(rolled.join().unwrap().state()).isEqualTo(DeploymentState.ROLLED_BACK);
         }

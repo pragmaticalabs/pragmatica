@@ -15,6 +15,7 @@ import org.pragmatica.aether.artifact.ArtifactBase;
 import org.pragmatica.aether.artifact.Version;
 import org.pragmatica.aether.management.route.ManagementRoute;
 import org.pragmatica.aether.node.ManageableNode;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.DeploymentKey;
 import org.pragmatica.aether.slice.kvstore.AetherValue;
@@ -108,49 +109,49 @@ class DeployRouteStatusTest {
     /// with no required sub-config, so parsing succeeds and the failure can only come from the manager.
     private static final DeployRoutes.DeployRequest ROLLING_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                      "rolling",
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null,
-                                                                                                     null);
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none(),
+                                                                                                     Option.none());
 
     private static final DeployRoutes.DeployRequest NO_BLUEPRINT_REQUEST = new DeployRoutes.DeployRequest(null,
                                                                                                           "rolling",
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null,
-                                                                                                          null);
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none(),
+                                                                                                          Option.none());
 
     private static final DeployRoutes.DeployRequest UNKNOWN_STRATEGY_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                               "sideways",
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null);
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none());
 
     private static final DeployRoutes.DeployRequest NO_STRATEGY_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                          null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null,
-                                                                                                         null);
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none(),
+                                                                                                         Option.none());
 
     private static final DeployRoutes.DeployRequest BAD_CANARY_STAGE_REQUEST = new DeployRoutes.DeployRequest(COORDS,
                                                                                                               "canary",
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              null,
-                                                                                                              new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(500,
-                                                                                                                                                                                   10))),
-                                                                                                              null,
-                                                                                                              null);
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.none(),
+                                                                                                              Option.some(new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(Option.some(500),
+                                                                                                                                                                                   Option.some(10))))),
+                                                                                                              Option.none(),
+                                                                                                              Option.none());
 
     /// THE variant behind #569: `POST /api/v1/deploy` naming a blueprint the cluster does not hold. The
     /// caller addressed a resource that does not exist, which is 404, not "the cluster broke".
@@ -175,6 +176,29 @@ class DeployRouteStatusTest {
             assertThat(bodyOf(startCauseFrom(BLUEPRINT_NOT_FOUND, ROLLING_REQUEST), START_INSTANCE)).contains(COORDS)
                       .contains("Blueprint not found")
                       .contains("404");
+        }
+    }
+
+    /// A rollout of a blueprint that may not own a slice it declares: another blueprint owns the slice.
+    /// It is a state of the cluster, so 409, and the body says which slice.
+    @Nested
+    class SliceOwnershipRefusal {
+        private static final BlueprintId REJECTED = BlueprintId.blueprintId(COORDS).unwrap();
+        private static final BlueprintId OWNER = BlueprintId.blueprintId("org.example:billing-app:1.0.0").unwrap();
+        private static final ArtifactBase SLICE = ArtifactBase.artifactBase("org.example:payments").unwrap();
+        private static final Cause OWNED_BY_ANOTHER = DeploymentError.SliceOwnershipConflict.sliceOwnershipConflict(REJECTED,
+                                                                                                                  Map.of(SLICE,
+                                                                                                                         OWNER));
+
+        @Test
+        void startRoute_respondsConflictNamingTheSliceAndItsOwner_whenAnotherBlueprintOwnsTheSlice() {
+            var cause = startCauseFrom(OWNED_BY_ANOTHER, ROLLING_REQUEST);
+
+            assertThat(statusOf(cause, START_INSTANCE)).isEqualTo(HttpStatus.CONFLICT);
+            assertThat(bodyOf(cause, START_INSTANCE)).contains(COORDS)
+                      .contains(SLICE.asString())
+                      .contains(OWNER.asString())
+                      .contains("409");
         }
     }
 
@@ -341,15 +365,15 @@ class DeployRouteStatusTest {
         private static DeployRoutes.DeployRequest canaryRequest(int firstPercent, int secondPercent) {
             return new DeployRoutes.DeployRequest(COORDS,
                                                   "canary",
-                                                  null,
-                                                  null,
-                                                  null,
-                                                  new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(firstPercent,
-                                                                                                                       null),
-                                                                                      new DeployRoutes.CanaryStageBody(secondPercent,
-                                                                                                                       null))),
-                                                  null,
-                                                  null);
+                                                  Option.none(),
+                                                  Option.none(),
+                                                  Option.none(),
+                                                  Option.some(new DeployRoutes.CanaryBody(List.of(new DeployRoutes.CanaryStageBody(Option.some(firstPercent),
+                                                                                                                       Option.none()),
+                                                                                      new DeployRoutes.CanaryStageBody(Option.some(secondPercent),
+                                                                                                                       Option.none())))),
+                                                  Option.none(),
+                                                  Option.none());
         }
     }
 
@@ -388,7 +412,7 @@ class DeployRouteStatusTest {
         }
 
         private static DeployRoutes.DeployRequest rollingRequestWithInstances(int instances) {
-            return new DeployRoutes.DeployRequest(COORDS, "rolling", instances, null, null, null, null, null);
+            return new DeployRoutes.DeployRequest(COORDS, "rolling", Option.some(instances), Option.none(), Option.none(), Option.none(), Option.none(), Option.none());
         }
     }
 

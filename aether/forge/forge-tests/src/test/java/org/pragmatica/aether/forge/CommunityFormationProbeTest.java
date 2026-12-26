@@ -77,11 +77,7 @@ import static org.awaitility.Awaitility.await;
 /// every Ember node's role so we can tell whether the workers (a) were never assigned WORKER /
 /// were promoted to core under churn, (b) were assigned but no governor announcement landed, or
 /// (c) were announced but the FSM never flipped the state.
-@Disabled("#336: invalid as an in-JVM gate — 8 nodes on 8 cores starves SWIM probe-acks, so nodes "
-         + "genuinely reach FAULTY (LHM sawtooth = late acks, not absent), not a product bug. The "
-         + "reachability-evidence fix is validated on real infra (02-chaos kill suite). See "
-         + "aether/docs/internal/progress/336-reachability-evidence-fix-2026-06-30.md. Re-enable only "
-         + "with relaxed in-JVM SWIM timeouts for single-JVM density.")
+@Disabled("manual: eight nodes in one process need a larger machine or real servers")
 @Execution(ExecutionMode.SAME_THREAD)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CommunityFormationProbeTest {
@@ -94,9 +90,9 @@ class CommunityFormationProbeTest {
     private static final int WORKER_COUNT = 3;
     /// Deterministic single community for the default source: `<source>-w-0`.
     private static final String COMMUNITY_ID = "default-w-0";
-    private static final int BASE_PORT = 5960;
-    private static final int BASE_MGMT_PORT = 6060;
-    private static final int BASE_APP_HTTP_PORT = 6160;
+
+    private final ForgePorts portBlock = ForgePorts.forgePorts();
+
     private static final Duration FORM_TIMEOUT = Duration.ofSeconds(60);
     private static final Duration SETTLE_TIMEOUT = Duration.ofSeconds(20);
     private static final Duration ACTIVE_TIMEOUT = Duration.ofSeconds(120);
@@ -108,7 +104,7 @@ class CommunityFormationProbeTest {
     @BeforeAll
     @TerminalOperation
     void setUp() {
-        cluster = emberCluster(INITIAL_CORES, BASE_PORT, BASE_MGMT_PORT, BASE_APP_HTTP_PORT, "cfm");
+        cluster = emberCluster(INITIAL_CORES, portBlock.cluster(), portBlock.mgmt(), portBlock.appHttp(), "cfm");
         LifecycleAwait.settled("cluster start in setUp()", cluster, cluster.start());
         await().atMost(FORM_TIMEOUT).pollInterval(POLL).until(() -> cluster.currentLeader()
                                                                            .isPresent());

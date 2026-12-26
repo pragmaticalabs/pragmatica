@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -25,7 +26,9 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -38,11 +41,15 @@ import static org.junit.jupiter.api.Assertions.fail;
 /// bootstrap could activate its context all it liked — `aether cluster scale` still dialled
 /// `127.0.0.1:8080`, which with nothing listening is exactly the ticket's bare `ConnectException`.
 ///
-/// Precedence pinned here, through the REAL entrypoint (a child JVM running `AetherCli.main` under a
-/// redirected `user.home`, the only way `ClusterRegistry.DEFAULT_REGISTRY_PATH` — a static read of
-/// `user.home` — can be pointed at a scratch registry without touching the operator's):
+/// Precedence pinned here, through the CLI's entry ([AetherCli#run], see [InProcessCli]) under a scratch home:
 /// explicit `--connect`/`--endpoint` (and `--config`) > `AETHER_ENDPOINT` (#3936) > active cluster
 /// context > built-in localhost default. What is asserted is which listener received the request — the dialled host, not a log line.
+///
+/// Real processes: `rotateKey_connectOption_isRefusedBeforeAnythingIsSent` (error exit code),
+/// `environmentEndpoint_winsOverTheActiveContext` (success exit code, a real environment variable and `user.home`),
+/// `repl_clusterFlag_reachesTheNamedCluster` (redirected stdin) and `repl_endOfInput_...` (end of input).
+@Isolated("swaps System.in, System.out and System.err")
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class AetherCliEndpointPrecedenceTest {
     private static final String ONE_ACTIVE_KEY = "[{\"keyId\":\"ak_old\",\"status\":\"ACTIVE\",\"source\":\"cluster\"}]";
     private static final String COORDINATES = "org.example:app:1.0.0";
@@ -129,8 +136,6 @@ class AetherCliEndpointPrecedenceTest {
                          + "\"\napi_key_env = \"PROBE_FRESH_KEY\"\n");
     }
 
-    /// Runs the real entrypoint in a child JVM: `main` calls `System.exit`, and the registry path is a
-    /// static read of `user.home`, so neither can be driven in-process.
     private String runCli(String... args) throws IOException, InterruptedException {
         return runCliWithVariable(Option.empty(), args);
     }
@@ -151,6 +156,24 @@ class AetherCliEndpointPrecedenceTest {
     }
 
     private String runCliReading(Path input, Option<String> endpointVariable, String... args) throws IOException, InterruptedException {
+        var variables = new HashMap<>(System.getenv());
+
+        variables.put("PROBE_FRESH_KEY", CONTEXT_KEY);
+        variables.remove("AETHER_API_KEY");
+        variables.remove("AETHER_ENDPOINT");
+        endpointVariable.onPresent(value -> variables.put("AETHER_ENDPOINT", value));
+
+        return InProcessCli.run(home,
+                                variables,
+                                Option.some(input),
+                                args)
+                           .output();
+    }
+
+    private record ProcessRun(int exit, String output) {}
+
+    /// The same run in a child JVM.
+    private ProcessRun startCli(Path input, Option<String> endpointVariable, String... args) throws IOException, InterruptedException {
         var command = new ArrayList<String>();
 
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -178,7 +201,7 @@ class AetherCliEndpointPrecedenceTest {
             fail("CLI did not exit within 60 s; output so far:\n" + Files.readString(output));
         }
 
-        return Files.readString(output);
+        return new ProcessRun(process.exitValue(), Files.readString(output));
     }
 
     @Test
@@ -263,7 +286,15 @@ class AetherCliEndpointPrecedenceTest {
     @Test
     void environmentEndpoint_winsOverTheActiveContext() throws Exception {
         writeRegistry("fresh");
-        runCliWithVariable(endpointOf(variable), "cluster", "scale", "--count", "3", "--yes");
+        var run = startCli(Path.of("/dev/null"),
+                           Option.some(endpointOf(variable)),
+                           "cluster",
+                           "scale",
+                           "--count",
+                           "3",
+                           "--yes");
+
+        assertThat(run.exit()).as("output:\n%s", run.output()).isZero();
         assertThat(variableRequests).isNotEmpty();
         assertThat(variableRequests.getFirst()).as("the variable is not the context's endpoint, so no context credential")
                   .endsWith("key=null");
@@ -358,8 +389,15 @@ class AetherCliEndpointPrecedenceTest {
         writeRegistry("fresh");
         addCluster("other", explicit);
         var state = stateWithSavedKeys();
-        var output = runCli("--connect", endpointOf(explicit), "cluster", "rotate-key");
+        var run = startCli(Path.of("/dev/null"),
+                           Option.empty(),
+                           "--connect",
+                           endpointOf(explicit),
+                           "cluster",
+                           "rotate-key");
+        var output = run.output();
 
+        assertThat(run.exit()).as("output:\n%s", output).isNotZero();
         assertRefused(output, state, "--connect", "active context 'fresh'", "--cluster <name>");
     }
 
@@ -593,10 +631,22 @@ class AetherCliEndpointPrecedenceTest {
 
     /// The REPL puts its own `--connect` in front of every line; that one is not a target the operator gave.
     @Test
+    void repl_endOfInput_endsTheSessionWithExitZero() throws Exception {
+        writeRegistry("fresh");
+        var run = startCli(Files.writeString(home.resolve("repl-input"), "status"),
+                           Option.empty());
+
+        assertThat(contextRequests).as("output:\n%s", run.output()).isNotEmpty();
+        assertThat(run.exit()).as("output:\n%s", run.output()).isZero();
+    }
+
+    @Test
     void repl_clusterFlag_reachesTheNamedCluster() throws Exception {
         writeRegistry("fresh");
         addCluster("other", explicit);
-        var output = runRepl("cluster scale --cluster other --count 3 --yes\ncluster rotate-key --cluster other\nexit\n");
+        var input = Files.writeString(home.resolve("repl-input"),
+                                      "cluster scale --cluster other --count 3 --yes\ncluster rotate-key --cluster other\nexit\n");
+        var output = startCli(input, Option.empty()).output();
 
         assertThat(output).doesNotContain("two targets");
         assertThat(explicitRequests).anyMatch(request -> request.startsWith("GET /api/v1/cluster/config"))
@@ -646,7 +696,8 @@ class AetherCliEndpointPrecedenceTest {
                              "--config",
                              sessionConfig.toString());
 
-        assertRefused(output, state, "--config " + lineConfig, "Nothing was changed and nothing was sent");
+        assertRefused(output, state, "--config is read only", "Nothing was changed and nothing was sent");
+        assertThat(output).doesNotContain(lineConfig.toString());
     }
 
     /// The positive control of the refusals above: the same lines without `--config` reach their commands.
@@ -794,7 +845,8 @@ class AetherCliEndpointPrecedenceTest {
         var state = stateWithSavedKeys();
         var output = runRepl(line.formatted(config) + "\nexit\n");
 
-        assertRefused(output, state, "--config " + config, "Nothing was changed and nothing was sent");
+        assertRefused(output, state, "--config is read only", "Nothing was changed and nothing was sent");
+        assertThat(output).doesNotContain(config.toString());
     }
 
     /// Refused means refused: no listener heard anything, the registry and the saved keys are as they were and no key

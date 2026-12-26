@@ -21,6 +21,7 @@ import org.pragmatica.aether.deployment.cluster.fsm2.Admission;
 import org.pragmatica.aether.deployment.cluster.fsm2.ClusterInput;
 import org.pragmatica.aether.deployment.cluster.fsm2.Seams;
 import org.pragmatica.aether.deployment.node.machine.PeerRow;
+import org.pragmatica.aether.slice.blueprint.BlueprintId;
 import org.pragmatica.aether.slice.kvstore.AetherKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceObservedKey;
 import org.pragmatica.aether.slice.kvstore.AetherKey.SliceTargetKey;
@@ -41,6 +42,7 @@ import static org.pragmatica.aether.deployment.wiring.WiringFixtures.*;
 /// W-10 (a snapshot at a revision), with the snapshot-content arms of W-02 (own desired rows only) and W-03 (a peer's `knownToken` is the
 /// registry's at snapshot time) of the phase-3 design 9.2, and MT-10a.
 class KvSnapshotterTest {
+    private static final BlueprintId TARGET_OWNER = BlueprintId.blueprintId("org.example:owner:1.0.0").unwrap();
     private static final NodeId PEER = NodeId.nodeId("core-2").unwrap();
     private static final ClusterInput.DeadSet DEAD = ClusterInput.DeadSet.deadSet(Set.of(PEER), Set.of());
 
@@ -88,7 +90,7 @@ class KvSnapshotterTest {
         applier.commit(List.of(new org.pragmatica.cluster.state.kvstore.KVCommand.Put<AetherKey, AetherValue>(SliceObservedKey.sliceObservedKey(SELF, ORDERS),
                                                                                                                 observed(SliceObservedState.ACTIVE, SELF_TOKEN))));
         applier.put(SliceObservedKey.sliceObservedKey(PEER, ORDERS), observed(SliceObservedState.LOADED, 0xBEEFL));
-        applier.put(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 1));
+        applier.put(new SliceTargetKey(ORDERS.base()), SliceTargetValue.sliceTargetValue(ORDERS.version(), 3, 1, TARGET_OWNER));
         applier.put(new VersionRoutingKey(ORDERS.base()), VersionRoutingValue.versionRoutingValue(ORDERS.version(), BILLING.version()));
     }
 
@@ -200,7 +202,7 @@ class KvSnapshotterTest {
         var writer = new Thread(() -> {
             for (var i = 1; i <= 4_000; i++) {
                 applier.put(new SliceTargetKey(Artifact.artifact("org.example:k" + i + ":1.0.0").unwrap().base()),
-                            SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1));
+                            SliceTargetValue.sliceTargetValue(ORDERS.version(), 1, 1, TARGET_OWNER));
             }
             done.set(true);
         });

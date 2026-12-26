@@ -35,6 +35,8 @@ import org.pragmatica.consensus.rabia.RabiaEngineApplyContainmentTest.TestTopolo
 import org.pragmatica.consensus.topology.ClusterStateNotification;
 import org.pragmatica.lang.Option;
 
+import org.pragmatica.testing.PollUntil;
+import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.consensus.NodeId.nodeId;
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
@@ -328,7 +330,7 @@ class RabiaEngineSlowApplyDiagnosticsTest {
         engine.apply(List.of(new TestCommand("older")));
         Thread.sleep(500);
         engine.apply(List.of(new TestCommand("younger")));
-        Thread.sleep(50);
+        awaitIdle();
 
         assertThat(metrics.oldestPendingAgeMs.get().getAsLong())
             .as("the OLDEST pending batch is reported; the younger one is about 50 ms old, the older about 550 ms")
@@ -402,7 +404,7 @@ class RabiaEngineSlowApplyDiagnosticsTest {
         engine.handleNewBatch(newBatch);
         Thread.sleep(500);
         engine.handleNewBatch(newBatch);
-        Thread.sleep(50);
+        awaitIdle();
 
         assertThat(engine.pendingBatchCountForTesting()).as("precondition: the two deliveries are one pending batch").isEqualTo(1);
         assertThat(metrics.oldestPendingAgeMs.get().getAsLong())
@@ -418,13 +420,13 @@ class RabiaEngineSlowApplyDiagnosticsTest {
 
         engine.processPropose(new RabiaProtocolMessage.Synchronous.Propose<>(NODE_1, Phase.ZERO, batch));
         engine.processPropose(new RabiaProtocolMessage.Synchronous.Propose<>(NODE_2, Phase.ZERO, batch));
-        Thread.sleep(50);
+        awaitIdle();
         engine.processVoteRound1(new RabiaProtocolMessage.Synchronous.VoteRound1(NODE_2, Phase.ZERO, StateValue.V1));
         engine.processVoteRound1(new RabiaProtocolMessage.Synchronous.VoteRound1(NODE_3, Phase.ZERO, StateValue.V1));
-        Thread.sleep(50);
+        awaitIdle();
         engine.processVoteRound2(new RabiaProtocolMessage.Synchronous.VoteRound2(NODE_2, Phase.ZERO, StateValue.V1));
         engine.processVoteRound2(new RabiaProtocolMessage.Synchronous.VoteRound2(NODE_3, Phase.ZERO, StateValue.V1));
-        Thread.sleep(150);
+        awaitIdle();
 
         assertThat(engine.pendingBatchCountForTesting()).as("precondition: the batch was decided and left pending").isZero();
         assertThat(metrics.oldestPendingAgeMs.get().getAsLong())
@@ -453,10 +455,11 @@ class RabiaEngineSlowApplyDiagnosticsTest {
 
     private void activate() throws InterruptedException {
         engine.clusterState(ClusterStateNotification.active());
-        Thread.sleep(150);
+        PollUntil.pollUntil(engine::isPendingCatchUp, syncing -> syncing, Duration.ofSeconds(5)).assertMet("engine entered Syncing");
         engine.processSyncResponse(new RabiaProtocolMessage.Synchronous.SyncResponse<>(NODE_2, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
         engine.processSyncResponse(new RabiaProtocolMessage.Synchronous.SyncResponse<>(NODE_3, RabiaPersistence.SavedState.empty(), ResponderState.COLD));
-        Thread.sleep(50);
+        PollUntil.pollUntil(engine::isActive, active -> active, Duration.ofSeconds(5)).assertMet("engine activated");
+        awaitIdle();
     }
 
     /// The apply worker, recorded by the blocking task so the test can tell WHERE it is rather than that it has started.
@@ -499,7 +502,10 @@ class RabiaEngineSlowApplyDiagnosticsTest {
         return java.util.Arrays.stream(worker.getStackTrace()).anyMatch(frame -> frame.getMethodName().equals("blockedInTheCallUnderTest"));
     }
 
+    /// Twice: a task may enqueue a follow-up on the same worker (a round-2 quorum enqueues the Decision it made),
+    /// and the first settle is already queued ahead of it.
     private void awaitIdle() throws InterruptedException {
+        engine.settleForTesting().await(timeSpan(5).seconds());
         engine.settleForTesting().await(timeSpan(5).seconds());
     }
 

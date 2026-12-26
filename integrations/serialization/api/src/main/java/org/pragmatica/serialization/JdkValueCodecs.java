@@ -17,6 +17,7 @@ package org.pragmatica.serialization;
 
 import java.math.BigInteger;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -104,15 +105,25 @@ sealed interface JdkValueCodecs {
         var text = value.toString();
         var carried = new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
 
-        if (!URI.create(carried).equals(value)) {
-            throw new IllegalArgumentException("URI '" + value + "' has no string form that reads back equal");
+        if (!parseUri(carried).equals(value)) {
+            throw new IllegalArgumentException("URI has no string form that reads back equal");
         }
 
         writeString(buf, text);
     }
 
     private static URI readUri(ByteBuf buf) {
-        return URI.create(readString(buf));
+        return parseUri(readString(buf));
+    }
+
+    // A URI may carry user info, and both `URI.create` and `URISyntaxException` quote their input: the refusal keeps
+    // the reason alone.
+    private static URI parseUri(String text) {
+        try {
+            return new URI(text);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("URI does not parse: " + e.getReason());
+        }
     }
 
     private static void writeBigInteger(ByteBuf buf, BigInteger value) {
@@ -124,14 +135,7 @@ sealed interface JdkValueCodecs {
 
     // A corrupt length must not allocate more than the frame holds.
     private static BigInteger readBigInteger(ByteBuf buf) {
-        var length = readCompact(buf);
-
-        if (length < 1 || length > buf.readableBytes()) {
-            throw new IllegalArgumentException("BigInteger length " + length
-                                              + " is not in [1, " + buf.readableBytes()
-                                              + "] bytes left in the frame");
-        }
-
+        var length = readLength(buf, 1, "BigInteger length");
         var bytes = new byte[length];
 
         buf.readBytes(bytes);

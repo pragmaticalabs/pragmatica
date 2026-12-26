@@ -1,5 +1,7 @@
 package org.pragmatica.dht;
 
+import static org.pragmatica.dht.TestVersions.readingOf;
+import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
@@ -346,14 +348,14 @@ class DHTReplicationChangeTest {
         var fresh = cluster.restart(restarted);
         var response = new java.util.concurrent.atomic.AtomicReference<DHTMessage.RemoveResponse>();
 
-        fresh.handleRemoveRequest(new DHTMessage.RemoveRequest("r", replicas.getFirst(), KEY, 1L, 0L, 0L, 0L, CHANGE), response::set);
+        fresh.handleRemoveRequest(new DHTMessage.RemoveRequest("r", replicas.getFirst(), KEY, writeVersionAt(1L), 0L, 0L, 0L, CHANGE), response::set);
 
         assertThat(response.get().fenceUnknown()).as("unknown fence: refused").isTrue();
 
         fresh.resolveReplication(factors(3, 1), CHANGE);
         fresh.adoptReplicationChange(CHANGE, factors(3, 1));
         fresh.confirmReplicationFence();
-        fresh.handleRemoveRequest(new DHTMessage.RemoveRequest("r2", replicas.getFirst(), KEY, 2L, 0L, 0L, 0L, CHANGE), response::set);
+        fresh.handleRemoveRequest(new DHTMessage.RemoveRequest("r2", replicas.getFirst(), KEY, writeVersionAt(2L), 0L, 0L, 0L, CHANGE), response::set);
 
         assertThat(response.get().fenceUnknown() || response.get().replicationStale()).as("known fence: accepted").isFalse();
     }
@@ -803,7 +805,7 @@ class DHTReplicationChangeTest {
                        .stream()
                        .filter(entry -> java.util.Arrays.equals(entry.key(), KEY))
                        .findFirst()
-                       .map(entry -> new String(entry.value(), StandardCharsets.UTF_8) + "@" + entry.version() + "/"
+                       .map(entry -> new String(entry.value(), StandardCharsets.UTF_8) + "@" + readingOf(entry.version()) + "/"
                                      + entry.epochIncarnation() + "." + entry.epochTerm() + "." + entry.epochCounter())
                        .orElse("absent");
     }
@@ -850,12 +852,12 @@ class DHTReplicationChangeTest {
         var x = cluster.client(current).remove(KEY);
         var w = cluster.client(stale).remove(KEY);
         cluster.holdRemoves = false;
-        var xVersion = cluster.heldRemoves.stream()
+        var xVersion = readingOf(cluster.heldRemoves.stream()
                                           .filter(entry -> entry.getValue().sender().equals(current))
                                           .findFirst()
                                           .orElseThrow()
                                           .getValue()
-                                          .version();
+                                          .version());
 
         cluster.deliverHeldRemovesTo(stale);
         cluster.deliverHeldRemovesTo(r1);
