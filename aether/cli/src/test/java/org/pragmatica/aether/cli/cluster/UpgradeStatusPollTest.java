@@ -174,6 +174,27 @@ class UpgradeStatusPollTest {
         poll.get();
         poll.get();
 
-        assertThat(notes).singleElement().asString().contains("HTTP 503").contains("0 members");
+        assertThat(notes).singleElement().asString().contains("HTTP 503").contains("no other member");
+    }
+
+    /// #4548: an answer that is not a member list emptied the members read before, with nothing said.
+    @Test
+    void poll_memberListNotJson_isNotedAndKeepsTheMembersReadBefore() {
+        var body = new java.util.concurrent.atomic.AtomicReference<>(TOPOLOGY);
+        var poll = UpgradeStatusPoll.upgradeStatusPoll(A,
+                                                       this::status,
+                                                       () -> Result.success(body.get()),
+                                                       this::sameCluster,
+                                                       inForce::set,
+                                                       notes::add);
+
+        poll.get();
+        body.set("<html>busy</html>");
+        poll.get();
+        assertThat(notes).singleElement().asString().contains("could not be read").contains("2 members");
+        alive.remove(A);
+
+        assertThat(poll.get().isSuccess()).isTrue();
+        assertThat(inForce.get()).isEqualTo(B);
     }
 }

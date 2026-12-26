@@ -14,7 +14,7 @@ class SimulatorConfigRateTest {
     void simulatorConfig_rateAboveIntRange_failsNamingTheEntryPoint() {
         SimulatorConfig.simulatorConfig("{\"placeOrder\":{\"callsPerSecond\":99999999999}}", true)
                        .onSuccess(config -> fail("accepted: " + config.toJson()))
-                       .onFailure(cause -> assertThat(cause.message()).contains("callsPerSecond of 'placeOrder'"));
+                       .onFailure(cause -> assertThat(cause.message()).isEqualTo("callsPerSecond of 'placeOrder' must be at most 2147483647"));
     }
 
     @Test

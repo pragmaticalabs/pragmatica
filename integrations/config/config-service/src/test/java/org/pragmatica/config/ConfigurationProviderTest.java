@@ -1,11 +1,15 @@
 package org.pragmatica.config;
 
+import org.apache.logging.log4j.Level;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.pragmatica.config.source.MapConfigSource;
+import org.pragmatica.testlogging.LogCapture;
 
+import java.nio.file.Path;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -149,6 +153,26 @@ class ConfigurationProviderTest {
             var map = provider.asMap();
             assertThat(map).containsEntry("a", "1")
                            .containsEntry("b", "2");
+        }
+    }
+
+    @Nested
+    class WithTomlFile {
+
+        /// #4548: the file was left out with nothing said.
+        @Test
+        void withTomlFile_missingPath_buildsWithoutItAndWarnsOnceNamingThePath(@TempDir Path directory) {
+            var missing = directory.resolve("absent.toml");
+
+            try (var capture = LogCapture.capture(ConfigurationProvider.class, Level.WARN, false)) {
+                var provider = ConfigurationProvider.builder()
+                                                    .withDefaults(Map.of("key", "default-value"))
+                                                    .withTomlFile(missing)
+                                                    .build();
+
+                assertThat(provider.getString("key").unwrap()).isEqualTo("default-value");
+                assertThat(capture.messages(Level.WARN)).singleElement().asString().contains(missing.toString());
+            }
         }
     }
 
