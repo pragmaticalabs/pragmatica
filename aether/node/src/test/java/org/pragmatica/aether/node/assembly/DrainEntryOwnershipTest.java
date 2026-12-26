@@ -92,7 +92,7 @@ class DrainEntryOwnershipTest {
     private static final String EVICTED = OperatorWarningCode.NODE_RETIRED_IDENTITY_REJOINED.code();
     private static final String CANCELLED = OperatorWarningCode.NODE_DRAIN_CANCELLED_REJOINED.code();
 
-    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final LedgerIssuerHarness h = LedgerIssuerHarness.withBriefDrainWindow();
     private final DrainCommandRegistry registry = h.registry;
     private final TopologyDrains drains = h.topologyDrains();
     private final CopyOnWriteArrayList<String> raised = new CopyOnWriteArrayList<>();

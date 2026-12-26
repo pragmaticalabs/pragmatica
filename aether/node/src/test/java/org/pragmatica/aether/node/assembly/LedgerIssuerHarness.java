@@ -43,6 +43,7 @@ import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.messaging.MessageRouter;
 import org.pragmatica.serialization.Deserializer;
 import org.pragmatica.serialization.Serializer;
+import org.pragmatica.statemachine.FsmObserver;
 
 import io.netty.buffer.ByteBuf;
 
@@ -75,10 +76,23 @@ public final class LedgerIssuerHarness {
     Set<NodeId> counted = Set.of(A, B, C);
     private final List<Runnable> beforeLedgerCommit = new ArrayList<>();
     private int ledgerTransactions;
+    private boolean drainsWired;
     private final DrainLedgerWriter writer;
 
     public LedgerIssuerHarness() {
         this(MembershipFsm.membershipFsm());
+    }
+
+    /// The fixture whose commanded drain lasts 200 ms at most ([MembershipFsm#drainWindow]), for a test whose manager's grace is a short provisioning timeout:
+    /// the grace is never less than that window.
+    static LedgerIssuerHarness withBriefDrainWindow() {
+        return new LedgerIssuerHarness(MembershipFsm.membershipFsm(FsmObserver.noop(),
+                                                                   System::currentTimeMillis,
+                                                                   Long.MAX_VALUE,
+                                                                   TimeSpan.timeSpan(15).seconds(),
+                                                                   TimeSpan.timeSpan(100).millis(),
+                                                                   TimeSpan.timeSpan(100).millis(),
+                                                                   TimeSpan.timeSpan(10).minutes()));
     }
 
     /// The fixture over a membership state machine the test built (its own timeouts and edge listeners): the writer, the roster and the registry's subject all read it.
@@ -112,9 +126,14 @@ public final class LedgerIssuerHarness {
         return writer;
     }
 
-    /// The topology manager's drain wiring (request, clear, release).
+    /// The topology manager's drain wiring (request, clear, release). A commanded drain is told to [#fsm], as production wires it, until the test takes
+    /// a [TopologyDrains#sink] of its own.
     TopologyDrains topologyDrains() {
-        return TopologyDrains.topologyDrains(writer, roster());
+        var drains = TopologyDrains.topologyDrains(writer, roster());
+
+        drains.sink(fsm::onDrainRequested);
+        drainsWired = true;
+        return drains;
     }
 
     /// The topology manager's drain wiring over `other`, a writer a test built over this fixture's ledger, tokens and registry.
@@ -142,7 +161,7 @@ public final class LedgerIssuerHarness {
 
     /// The same store viewed with the key and value types the production roster reads it with (the erasure is the only difference).
     @SuppressWarnings("unchecked")
-    private KVStore<AetherKey, AetherValue> typedStore() {
+    KVStore<AetherKey, AetherValue> typedStore() {
         return (KVStore<AetherKey, AetherValue>)(KVStore<?, ?>) store;
     }
 
@@ -152,8 +171,12 @@ public final class LedgerIssuerHarness {
     }
 
     /// The issuer channel under test: what the route and the topology manager both end in.
+    /// The topology manager's wiring tells membership of its drains too, so it is there first, as in production.
     public NodeLifecycleRoutes.DrainPort port() {
-        return DrainAssembly.drainPort(writer, fsm, roster());
+        if (!drainsWired) {
+            topologyDrains();
+        }
+        return DrainAssembly.drainPort(writer, roster());
     }
 
     /// The cluster apply seam over the real store, with the one-shot hook of [#beforeNextLedgerCommit].

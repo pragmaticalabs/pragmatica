@@ -220,7 +220,7 @@ class EmberLeaderDrainTest {
     /// A follower target is answered 404 "Node lifecycle not found" until the receiving node's readiness view reports the target READY.
     /// Wait (bounded; failing with a message) for what the drain needs: every given node READY in the viewer's own view.
     /// The leader's own row is NOT waited for: it never appears (the view is built from pongs and the leader never pongs itself).
-    private static void awaitFollowersReady(AetherNode viewer, List<String> nodeIds) {
+    static void awaitFollowersReady(AetherNode viewer, List<String> nodeIds) {
         BooleanSupplier ready = () -> nodeIds.stream()
                                              .allMatch(id -> viewer.metricsCollector()
                                                                    .reportedStates()
@@ -272,7 +272,7 @@ class EmberLeaderDrainTest {
     }
 
     /// Breadth-first walk over the node's object graph (project classes only) for its one DrainProcedure.
-    private static DrainProcedure drainProcedureOf(AetherNode node) {
+    static DrainProcedure drainProcedureOf(AetherNode node) {
         var seen = new IdentityHashMap<Object, Boolean>();
         var queue = new ArrayDeque<Object>();
         var depths = new IdentityHashMap<Object, Integer>();

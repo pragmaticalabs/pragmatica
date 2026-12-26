@@ -324,9 +324,16 @@ public final class DistributedDHTClient implements DHTClient {
         return node.verifiedReadServable(node.ring().partitionFor(key))
                ? node.storage()
                      .getEntry(key)
-                     .map(entry -> hashCheckedValue(entry, sha256, "the local replica"))
+                     .map(entry -> localHashChecked(entry, sha256))
                      .recover(_ -> none())
                : Promise.success(none());
+    }
+
+    /// A node closed to reads misses, as a remote one refuses (#4457): the read moves to the next replica.
+    private Option<byte[]> localHashChecked(Option<DHTMessage.KeyValue> entry, byte[] sha256) {
+        return node.closedToReads()
+               ? none()
+               : hashCheckedValue(entry, sha256, "the local replica");
     }
 
     /// A remote replica's answer to a [DHTMessage.VerifiedReadRequest]. A refusal (not fresh), a failure or a timeout
@@ -416,7 +423,7 @@ public final class DistributedDHTClient implements DHTClient {
             return DHTError.REPLICATION_UNRESOLVED.promise();
         }
 
-        var targets = targetNodes(key);
+        var targets = writeTargets(key);
 
         if (targets.isEmpty()) {
             return DHTError.NO_AVAILABLE_NODES.promise();
@@ -450,7 +457,7 @@ public final class DistributedDHTClient implements DHTClient {
     /// A put with an explicit stamp. The fallback read's re-homing uses it with the copy's ORIGINAL stamp (#1777
     /// track 3): re-stamping a stranded copy as new would let it beat a later remove's tombstone.
     private Promise<Unit> putStamped(byte[] key, byte[] value, WriteStamp stamp) {
-        var targets = targetNodes(key);
+        var targets = writeTargets(key);
         var quorum = config.get().effectiveWriteQuorum(node.ring().nodeCount());
 
         return targets.isEmpty() || quorumUnreachable(targets, quorum)
@@ -757,7 +764,7 @@ public final class DistributedDHTClient implements DHTClient {
             return DHTError.REPLICATION_UNRESOLVED.promise();
         }
 
-        var targets = targetNodes(key);
+        var targets = writeTargets(key);
 
         if (targets.isEmpty()) {
             return DHTError.NO_AVAILABLE_NODES.promise();
@@ -899,8 +906,8 @@ public final class DistributedDHTClient implements DHTClient {
     }
 
     // --- Response handlers (called by message router) ---
-    /// Handle a get response from a remote node. An absent answer from a replica that is still
-    /// catching up is a refusal of the slot, not an "absent" vote (#1777 track 2).
+    /// Handle a get response from a remote node. An answer from a replica that is still
+    /// catching up is a refusal of the slot, not a vote ([#recordGet]).
     @Contract
     public void onGetResponse(DHTMessage.GetResponse response) {
         removePending(response.requestId()).onPresent(op -> recordGet(castCollector(op, Option.class),
@@ -981,8 +988,8 @@ public final class DistributedDHTClient implements DHTClient {
         }
     }
 
-    /// Handle an exists response from a remote node. A `false` from a replica still catching up is a
-    /// refusal of the slot, like an absent [#onGetResponse] (#1777 track 2).
+    /// Handle an exists response from a remote node. An answer from a replica still catching up is a
+    /// refusal of the slot, like in [#onGetResponse].
     @Contract
     public void onExistsResponse(DHTMessage.ExistsResponse response) {
         removePending(response.requestId()).onPresent(op -> recordGet(castCollector(op, Option.class),
@@ -998,17 +1005,18 @@ public final class DistributedDHTClient implements DHTClient {
                                                                       response.sender()));
     }
 
-    /// Count a get or exists answer: an entry — a value or a tombstone — always votes; "no entry" only from an
-    /// authoritative replica (#1777 tracks 2 and 3). A tombstone is positive evidence of a remove, whatever the
-    /// replica's readiness.
+    /// Count a get or exists answer: only an authoritative replica votes, with an entry or without one. A replica catching up
+    /// may hold an entry older than the last acknowledged write, so its slot is refused; the entry — a value or a tombstone —
+    /// is still compared with the others and can be the newest (#1777 tracks 2 and 3, #4457). A replica that cannot say what it holds
+    /// refuses the slot and leaves nothing to compare, which is how a probe tells the two apart ([#uncountedProbe]).
     private static void recordGet(QuorumCollector<Option<DHTMessage.KeyValue>> collector,
                                   Option<DHTMessage.KeyValue> entry,
                                   DHTMessage.Readiness readiness,
                                   NodeId sender) {
-        if (entry.isEmpty() && !readiness.authoritative()) {
-            failCollector(collector, DHTError.replicaCatchingUp(sender));
-        } else {
-            collector.onSuccess(entry, sender.id());
+        switch (readiness) {
+            case SERVING -> collector.onSuccess(entry, sender.id());
+            case CATCHING_UP -> collector.onUncounted(entry, sender.id(), DHTError.replicaCatchingUp(sender));
+            case UNKNOWN -> failCollector(collector, DHTError.replicaCatchingUp(sender));
         }
     }
 
@@ -1072,13 +1080,12 @@ public final class DistributedDHTClient implements DHTClient {
     /// give it a copy starts only after the ring listeners ran. Its "absent" is therefore no evidence of
     /// absence and must not vote: counting it breaks the R+W intersection (an absent original plus an
     /// absent replacement would out-vote a holder still owing its reply). A present answer fills the slot;
-    /// an absent one fails it, so the read either finds the value or fails fast as retryable.
+    /// an absent one fails it, so the read either finds the value or fails fast as retryable. A replacement still catching up
+    /// fails the slot too, and its entry is only compared with the others ([#recordGet]).
     private void dispatchReplacement(InFlightRead read, NodeId replacement) {
         Promise<Option<DHTMessage.KeyValue>> answer = Promise.promise();
         var single = QuorumCollector.newestEntryCollector(1, 1, answer);
-        var _ = answer.onSuccess(value -> countReplacementAnswer(read, replacement, value))
-                      .onFailure(cause -> failCollector(read.collector(),
-                                                        cause));
+        var _ = answer.withResult(outcome -> recordReplacement(read, replacement, single, outcome));
 
         if (replacement.equals(node.nodeId())) {
             handleLocalGet(read.key(), single);
@@ -1088,6 +1095,19 @@ public final class DistributedDHTClient implements DHTClient {
             read.expect(replacement, correlationId);
             sendRemoteGet(replacement, read.key(), single, correlationId, frameTtl(read));
         }
+    }
+
+    /// Runs as a dependent step of the replacement's answer, so the answer is recorded before any that arrives later: an entry
+    /// recorded after the quorum completed would no longer be compared.
+    private static void recordReplacement(InFlightRead read,
+                                          NodeId replacement,
+                                          QuorumCollector<Option<DHTMessage.KeyValue>> single,
+                                          Result<Option<DHTMessage.KeyValue>> outcome) {
+        outcome.onSuccess(value -> countReplacementAnswer(read, replacement, value))
+               .onFailure(cause -> read.collector()
+                                       .onUncounted(keptEntry(single),
+                                                    replacement.id(),
+                                                    cause));
     }
 
     /// Same `@Contract` void-mutator suppression as [#failCollector].
@@ -1115,27 +1135,55 @@ public final class DistributedDHTClient implements DHTClient {
         return targets.size() < quorum;
     }
 
+    /// The replicas a read asks: those of this node's ring that are live and not leaving ([DHTNetwork#livePeers]).
     private List<NodeId> targetNodes(byte[] key) {
-        var ringTargets = node.ring().nodesFor(key,
-                                               config.get().effectiveReplicationFactor(node.ring().nodeCount()));
-
-        return filterByLiveness(ringTargets);
+        return filterByLiveness(ringTargets(key), network.livePeers());
     }
 
-    /// Filter the static consistent-hash target list to peers currently reachable from
-    /// this node. The ring describes ownership (which replicas are responsible for the
-    /// key); reachability is decided at runtime by the transport. Pre-filtering targets
-    /// avoids stalling the `QuorumCollector` on replicas that have no chance of
+    /// The replicas a write goes to — put, remove and the read-repair's put: those of this node's ring that are not dead
+    /// ([DHTNetwork#runningPeers], #4457). A leaving replica is one of them, and its acknowledgement counts, until it refuses the
+    /// write itself; it closes its store before it lists the keys it owes ([DHTRebalancer#pushOnDeparture]), so a write it
+    /// acknowledged is pushed. Left out, a key with two leaving replicas could reach no write quorum although all three take it.
+    /// ```tla DHTDepartureDrain:WriteStart
+    /// \* `c` starts the put: it goes to the replicas of c's ring that c takes for alive, and its quorum is sized by that ring. A
+    /// \* departing ring member is one of them (`writeleaving`): it stays in the ring, stores and acknowledges until it closes its store.
+    /// \* Too few targets refuse the put at once (quorumUnreachable). The step is there only when that is wrong: enough replicas of
+    /// \* the ring would have taken it. Any node may write, a draining one too.
+    /// WriteStart(c) ==
+    ///     /\ WQ > 0 /\ write = "none"
+    ///     /\ phase[c] # "halted"
+    ///     /\ LET need == Min(WQ, RFOf(Ring(c)))
+    ///            to   == {t \in Cur(c) : phase[t] # "halted" /\ (Fix("writeleaving") \/ ~Departing(c, t))}
+    ///            open == {t \in Cur(c) : phase[t] # "halted" /\ ~Closed(t)}
+    ///        IN IF Cardinality(to) >= need
+    ///           THEN /\ write' = "open" /\ wTo' = to /\ wNeed' = need
+    ///                /\ UNCHANGED <<wGot, wLeft>>
+    ///           ELSE /\ Cardinality(open) >= need
+    ///                /\ write' = "refused"
+    ///                /\ UNCHANGED <<wTo, wNeed, wGot, wLeft>>
+    ///     /\ UNCHANGED <<drainers, held0, stale, drainSet, known, pruned, flapped, store, phase, view, leaving, inv, rfAt, pages,
+    ///                    claimed, strayNack, deliverers, lost, acked, delivered>>
+    /// ```
+    private List<NodeId> writeTargets(byte[] key) {
+        return filterByLiveness(ringTargets(key), network.runningPeers());
+    }
+
+    private List<NodeId> ringTargets(byte[] key) {
+        return node.ring()
+                   .nodesFor(key,
+                             config.get().effectiveReplicationFactor(node.ring().nodeCount()));
+    }
+
+    /// Filter the static consistent-hash target list to the peers in `live`, one of the network's two views. The ring
+    /// describes ownership (which replicas are responsible for the key); reachability is decided at runtime by the
+    /// transport. Pre-filtering targets avoids stalling the `QuorumCollector` on replicas that have no chance of
     /// responding within the per-op timeout.
     ///
-    /// When `network.livePeers()` returns the empty set (default impl, no
-    /// connectivity-introspection adapter), the ring targets are returned unchanged —
-    /// preserving the pre-RC1 behaviour for non-cluster paths (e.g. worker DHT).
+    /// When `live` is empty (default impl, no connectivity-introspection adapter), the ring targets are returned
+    /// unchanged — preserving the pre-RC1 behaviour for non-cluster paths (e.g. worker DHT).
     ///
     /// See `aether/docs/specs/dht-resilience-spec.md` Layer 2.
-    private List<NodeId> filterByLiveness(List<NodeId> ringTargets) {
-        var live = network.livePeers();
-
+    private static List<NodeId> filterByLiveness(List<NodeId> ringTargets, Set<NodeId> live) {
         if (live.isEmpty()) {
             return ringTargets;
         }
@@ -1265,7 +1313,8 @@ public final class DistributedDHTClient implements DHTClient {
     /// Single-target best-effort read for the fallback probe: reuses the same local/remote get
     /// primitives as the quorum path but against a lone target (quorum 1 of 1). A transport refusal
     /// or timeout degrades to an empty result rather than failing, so one dead fallback candidate
-    /// never aborts the probe.
+    /// never aborts the probe. The probe looks for a stranded copy, not for a vote, so it takes the entry of a target that is
+    /// catching up ([#uncountedProbe]).
     private Promise<Option<DHTMessage.KeyValue>> probeTarget(NodeId target,
                                                              byte[] key,
                                                              AtomicInteger probesFailed,
@@ -1280,7 +1329,7 @@ public final class DistributedDHTClient implements DHTClient {
         }
 
         return probe.timeout(config.get().operationTimeout())
-                    .recover(cause -> degradeAndCount(cause, probesFailed));
+                    .recover(_ -> uncountedProbe(collector, probesFailed));
     }
 
     /// The newest stranded entry the bounded probes found — by owner epoch then version, so a tombstone beats an
@@ -1344,10 +1393,26 @@ public final class DistributedDHTClient implements DHTClient {
 
     /// The degrade-to-empty of a failed probe, counted where the failure is consumed so the count is settled
     /// before the probe's own promise is — a separate `onFailure` callback could run after the total is read.
-    private static Option<DHTMessage.KeyValue> degradeAndCount(Cause ignored, AtomicInteger probesFailed) {
+    /// FER: a probe that did not say what its target holds reads as empty and is counted as failed, so the miss report names it.
+    private static Option<DHTMessage.KeyValue> degradeAndCount(AtomicInteger probesFailed) {
         probesFailed.incrementAndGet();
 
         return Option.none();
+    }
+
+    /// A target catching up answered: its entry, if it holds one, is the probe's find. The probe asks nodes outside the replica
+    /// set, and those answer as catching up when nothing is wrong, so such an answer is no failed probe. A target that reported
+    /// nothing is one: it did not answer in time, is leaving, or could not read its store.
+    private static Option<DHTMessage.KeyValue> uncountedProbe(QuorumCollector<Option<DHTMessage.KeyValue>> collector,
+                                                              AtomicInteger probesFailed) {
+        return collector.kept()
+                        .fold(() -> degradeAndCount(probesFailed),
+                              entry -> entry);
+    }
+
+    private static Option<DHTMessage.KeyValue> keptEntry(QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
+        return collector.kept()
+                        .flatMap(entry -> entry);
     }
 
     private static String hex(byte[] key) {
@@ -1409,16 +1474,27 @@ public final class DistributedDHTClient implements DHTClient {
 
     /// Route the local get Promise into the quorum collector. The Promise's outcome is fully
     /// observed by the success/failure callbacks below; the Promise handle itself is intentionally
-    /// not retained (the collector owns resolution of the outer per-op promise).
+    /// not retained (the collector owns resolution of the outer per-op promise). A node closed to reads refuses its own
+    /// client's slot as it refuses a peer's (#4457).
     private void handleLocalGet(byte[] key, QuorumCollector<Option<DHTMessage.KeyValue>> collector) {
         var readiness = node.readinessFor(key);
         var _ = node.storage()
                     .getEntry(key)
-                    .onSuccess(entry -> recordGet(collector,
-                                                  entry,
-                                                  readiness,
-                                                  node.nodeId()))
+                    .onSuccess(entry -> recordLocalGet(collector, entry, readiness))
                     .onFailure(collector::onFailure);
+    }
+
+    /// The check comes after the store read, as for a peer's read: the node may have closed meanwhile.
+    private void recordLocalGet(QuorumCollector<Option<DHTMessage.KeyValue>> collector,
+                                Option<DHTMessage.KeyValue> entry,
+                                DHTMessage.Readiness readiness) {
+        if (node.closedToReads()) {
+            failCollector(collector, DHTError.storageClosedToReads());
+
+            return;
+        }
+
+        recordGet(collector, entry, readiness, node.nodeId());
     }
 
     /// The local slot of a put. Returned so a rollback can wait for it to settle (#1818).

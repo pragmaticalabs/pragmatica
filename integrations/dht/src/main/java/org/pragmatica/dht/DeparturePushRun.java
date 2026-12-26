@@ -73,10 +73,19 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// not a target without an ack. A page of x's previous tenure is dead from the next re-plan on (never sent, split or acked, its keys
 /// are paged again in the current tenure); within one tenure a late ack (its page cancelled by a re-plan) still counts.
 ///
-/// **Owed targets (P1).** [#owedTargets] is the ONE definition of whom a key is owed to: the nodes that gain it in V, less its
-/// confirmed holders. The first plan and every re-plan desire exactly those pairs, and a re-plan cancels a page only when its target
-/// is owed none of the keys it carries. Safe at one deliverer is a close condition (the exit and the deadline), never a reason to
-/// cancel: a planned page to a target still owed its key is sent, and no exit starts before its chain ends.
+/// **Two parts (#4457).** A key goes to every member of its replica set without L, in two parts ([Part]): first the members that gain
+/// it, then the members that were replicas before. A former replica may still be catching up and lack the newest value, and the ring
+/// cannot tell, so none is left out. The second part starts when no chain of the first is live, or when half of the push window is
+/// over ([#secondPartMayStart]): a silent target of the first part cannot hold it back for longer. Only the first part is owed. The
+/// second is best effort: it neither starts, delays nor repeats the exit's probe, and what it did not deliver is not reported. Its live
+/// chains hold only the close after a clean probe, until the attempts deadline ([#closeAfterSecondPart]).
+/// Every re-plan reads the parts afresh from the last observation; a second part already started is not held again.
+///
+/// **Push targets (P1).** [#pushTargets] is the ONE definition of whom a key goes to in each part: the part's members in V, less the
+/// key's confirmed holders. The first plan and every re-plan desire exactly those pairs, and a re-plan cancels a page only when its
+/// target is to get none of the keys it carries in the page's part. Safe at one deliverer is a close condition (the exit and the
+/// deadline), never a reason to cancel: a planned page to a target that still lacks its key is sent, and no exit starts before its
+/// chain ends.
 ///
 /// **May act (P2).** One predicate, [#mayAct(Page)] (registered, not cancelled, current: its target in V in the page's tenure),
 /// is asked by send, resend, split and the count of live chains alike, read from V and never from the live ring, so a page a
@@ -91,7 +100,7 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// resends a single-key page after a growing one, and an attempt timed out splits likewise without the backoff (P1); a split, a
 /// send and a resend carry only the keys not yet safe at the target, and a page with none left is not sent. A reconcile observes
 /// the ring ONCE (I1: one snapshot gives V, `L = self + drainSet`, the tenures and every target of the re-plan), computes the
-/// desired pages {(t, k): t in [#owedTargets](k)}, cancels every live page whose target is owed none of its keys (it stays
+/// desired pages {(t, k): t in [#pushTargets](k, part)}, cancels every live page whose target is to get none of its keys (it stays
 /// registered, so its late ack still counts), and registers the missing ones.
 ///
 /// **Inventory (#3256).** Owed keys are the keys of the first inventory. No key joins later: the storage is closed to writes before
@@ -100,9 +109,12 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 /// page read no longer finds is ABSENT: it does not block the exit attempt, whose re-read drops it (a removed key is never reported
 /// delivered).
 ///
-/// **Exit.** When nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is empty send an EMPTY page to every
-/// distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
-/// its recorded token, and no holder was lost meanwhile; a failure clears that holder and the run re-plans.
+/// **Exit.** When no chain of the first part is live and nothing sendable is owed: re-read the inventory, reconcile, and if `Owed` is
+/// empty send an EMPTY page to every distinct holder Safe relies on. The exit passes iff each answers (ack or plain nack) within `resendAfter`, in its tenure, with
+/// its recorded token, no page of the first part told of a loss meanwhile, and every key is still covered then; a failure clears that
+/// holder and the run re-plans, so the next node is paged and probed while the second part is still sending. After a clean probe the run closes once the second part has ended, with no
+/// second probe: a holder lost after its probe is noticed only by a view change or a refusal, or else not at all, and a key the close
+/// finds owed is reported.
 ///
 /// **Undeliverable.** A page that cannot be encoded is split once into single-key pages; a key whose own page still fails is
 /// UNDELIVERABLE: it stays owed (it is in the owed digest) and is counted apart.
@@ -197,10 +209,22 @@ final class DeparturePushRun {
         }
     }
 
-    /// The targets of one key in the current view, and those whose holding makes it safe.
-    private record Targets(List<NodeId> all, List<NodeId> deliverers) {}
+    /// The two parts of a push, in the order they start (#4457): the members that gain a key, then those that were its replicas before.
+    private enum Part {
+        GAINING,
+        FORMER
+    }
 
-    /// The outcome of one reconcile: the chains to start once `transitions` is released.
+    /// The targets of one key in the current view by part, and those whose holding makes it safe.
+    private record Targets(List<NodeId> gaining, List<NodeId> former, List<NodeId> deliverers) {
+        private List<NodeId> of(Part part) {
+            return part == Part.GAINING
+                   ? gaining
+                   : former;
+        }
+    }
+
+    /// The outcome of one reconcile: the first part's chains, to start once `transitions` is released.
     private record Plan(List<List<Page>> chains) {}
 
     /// One departure page, registered under its correlation id until the end of the run; a page that is no longer current never counts.
@@ -210,6 +234,7 @@ final class DeparturePushRun {
         private final NodeId target;
         private final int tenure;
         private final List<DepartureKey> keys;
+        private final Part part;
         private final boolean split;
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicBoolean finished = new AtomicBoolean(false);
@@ -218,12 +243,18 @@ final class DeparturePushRun {
 
         private final AtomicReference<List<StampId>> sent = new AtomicReference<>(List.of());
 
-        private Page(DeparturePushRun run, NodeId target, int tenure, List<DepartureKey> keys, boolean split) {
+        private Page(DeparturePushRun run,
+                     NodeId target,
+                     int tenure,
+                     List<DepartureKey> keys,
+                     Part part,
+                     boolean split) {
             this.run = run;
             this.correlationId = IdGenerator.generate();
             this.target = target;
             this.tenure = tenure;
             this.keys = keys;
+            this.part = part;
             this.split = split;
         }
 
@@ -277,17 +308,22 @@ final class DeparturePushRun {
     private final DepartureWindow window;
     private final DeparturePushObserver observer;
     private final long attemptsDeadline;
+    private final long halfWindow;
     private final Promise<DeparturePushReport> result = Promise.promise();
     // --- run state, guarded by `transitions` ---
     private final Map<String, DepartureKey> inventory = new HashMap<>();
     private final Map<NodeId, Holder> holders = new HashMap<>();
     private final Map<NodeId, Integer> tenures = new HashMap<>();
     private final List<Page> pages = new ArrayList<>();
-    // The targets lost to a "draining" nack to a data page (ac517fb077): terminal within the run, so they leave every owed set ([#owedTargets]).
+    // The second part's chains, registered but not started ([#secondPartMayStart]).
+    private final List<List<Page>> waiting = new ArrayList<>();
+    // The targets lost to a "draining" nack to a data page (ac517fb077): terminal within the run, so no page goes to them ([#pushTargets]).
     private final Set<NodeId> lost = new HashSet<>();
     // The one observation of the last re-plan (I1): the ring, its members V and L, read together; every target, tenure tag and
     // page of a re-plan, and every Safe decision until the next one, come from it.
     private ConsistentHashRing<NodeId> observed = ConsistentHashRing.consistentHashRing();
+    // The same observation with this node on the ring: the replica sets before it leaves, whether or not its ring already dropped it.
+    private ConsistentHashRing<NodeId> observedWithSelf = ConsistentHashRing.consistentHashRing();
     private Set<NodeId> view = Set.of();
     private Set<NodeId> observedLeaving = Set.of();
     // Orders counted acks against probes: a probe passed with mark m covers the acks numbered below m.
@@ -296,12 +332,17 @@ final class DeparturePushRun {
     // The attempts deadline passed (P3): no exit starts, and the deadline probe round owns the close.
     private boolean closing;
     private boolean exitInFlight;
+    // Half of the push window is over: the second part waits for the first no longer.
+    private boolean halfWindowOver;
     private int enumeratedKeys;
     private boolean atRiskRaised;
     private int atRiskCount;
 
     // The deadline task, cancelled when the run resolves.
     private final AtomicReference<Option<ScheduledFuture<?>>> deadlineTimer = new AtomicReference<>(Option.none());
+
+    // The half-window task, cancelled when the run resolves.
+    private final AtomicReference<Option<ScheduledFuture<?>>> halfWindowTimer = new AtomicReference<>(Option.none());
 
     // The halt watch (#3345 P2), cancelled when the run resolves.
     private final AtomicReference<Option<ScheduledFuture<?>>> haltWatch = new AtomicReference<>(Option.none());
@@ -310,6 +351,10 @@ final class DeparturePushRun {
     private final AtomicInteger reconciles = new AtomicInteger();
     private final AtomicInteger viewChanges = new AtomicInteger();
     private final AtomicInteger holderLosses = new AtomicInteger();
+    // Not only a counter: the losses told by pages of the first part. One during a probe keeps that probe from closing the run
+    // ([#afterProbe]): the pages its re-plan registered run first. The probe is then repeated, except while the second part still runs
+    // and every key is covered by a passed probe ([#claimExit]).
+    private final AtomicInteger firstPartLosses = new AtomicInteger();
     private final AtomicInteger exitAttempts = new AtomicInteger();
     private final List<Promise<Unit>> events = new CopyOnWriteArrayList<>();
     private final Object transitions = new Object();
@@ -335,6 +380,7 @@ final class DeparturePushRun {
         this.observer = observer;
         this.attemptsDeadline = Math.max(t0,
                                          window.deadlineNanos() - tuning.eventDeliveryWait().nanos());
+        this.halfWindow = t0 + (attemptsDeadline - t0) / 2;
     }
 
     /// `t0` is taken by the caller on entry, before the inventory is enumerated (F2): a slow `stamps()` eats the window.
@@ -360,11 +406,12 @@ final class DeparturePushRun {
         return result.onResultRun(this::cancelTimers);
     }
 
-    /// A resolved run releases its deadline task and its halt watch at once, so nothing the run references (its observer) stays
-    /// reachable until the deadline.
+    /// A resolved run releases its deadline task, its half-window task and its halt watch at once, so nothing the run references
+    /// (its observer) stays reachable until the deadline.
     @Contract
     private void cancelTimers() {
         deadlineTimer.get().onPresent(timer -> timer.cancel(false));
+        halfWindowTimer.get().onPresent(timer -> timer.cancel(false));
         haltWatch.get().onPresent(timer -> timer.cancel(false));
     }
 
@@ -418,10 +465,11 @@ final class DeparturePushRun {
         return Unit.unit();
     }
 
-    /// Under `transitions`: the deadline and the halt watch are armed before anything else of the run can fail, so a run always
-    /// resolves; both take `transitions`, so neither runs before the inventory below is complete.
+    /// Under `transitions`: the deadline, the half-window task and the halt watch are armed before anything else of the run can fail,
+    /// so a run always resolves; each takes `transitions`, so none runs before the inventory below is complete.
     private Unit armThenEnumerate(List<KeyStamp> stamps) {
         deadlineTimer.set(Option.some(SharedScheduler.schedule(this::onDeadline, remainingUntil(attemptsDeadline))));
+        halfWindowTimer.set(Option.some(SharedScheduler.schedule(this::onHalfWindow, remainingUntil(halfWindow))));
         haltWatch.set(Option.some(SharedScheduler.scheduleAtFixedRate(this::onHaltWatch, haltWatchPeriod())));
 
         return enumerate(stamps);
@@ -470,12 +518,17 @@ final class DeparturePushRun {
         reconcile();
     }
 
-    /// Trigger 2: a holder lost. Its record is cleared and the run re-plans.
+    /// Trigger 2: a holder lost, told by `page`. Its record is cleared and the run re-plans.
     @Contract
-    private void holderLost(NodeId holder, String why) {
+    private void holderLost(Page page, String why) {
+        var holder = page.target;
         var lost = underTransitions(() -> holders.remove(holder) != null);
 
         holderLosses.incrementAndGet();
+        if (page.part == Part.GAINING) {
+            firstPartLosses.incrementAndGet();
+        }
+
         log.info("Departure push: holder {} lost ({}){}",
                  holder.id(),
                  why,
@@ -485,12 +538,59 @@ final class DeparturePushRun {
         reconcile();
     }
 
-    /// The one serial re-plan. Pages are registered under `transitions`; their chains start after it is released.
+    /// The one serial re-plan. Pages are registered under `transitions`; their chains start after it is released, the first part's
+    /// before the second's.
     @Contract
     private void reconcile() {
         var plan = transition(this::replan);
 
         plan.chains().forEach(this::startChain);
+        startSecondPart();
+    }
+
+    /// Half of the push window is over: the second part starts even while a chain of the first is live.
+    @Contract
+    private void onHalfWindow() {
+        transition(this::markHalfWindowOver);
+        startSecondPart();
+    }
+
+    /// Under `transitions`.
+    private Unit markHalfWindowOver() {
+        halfWindowOver = true;
+
+        return Unit.unit();
+    }
+
+    /// Asked after each re-plan, at the end of each chain and at half of the window: starts the waiting chains once they may start.
+    @Contract
+    private void startSecondPart() {
+        transition(this::takeWaiting).forEach(this::startChain);
+    }
+
+    /// Under `transitions`: the waiting chains, each handed out once; none while they must wait.
+    private List<List<Page>> takeWaiting() {
+        if (!secondPartMayStart()) {
+            return List.of();
+        }
+
+        var ready = List.copyOf(waiting);
+
+        waiting.clear();
+
+        return ready;
+    }
+
+    /// Under `transitions`: no chain of the first part is live, or half of the push window is over.
+    private boolean secondPartMayStart() {
+        return halfWindowOver || !partLive(Part.GAINING);
+    }
+
+    /// Under `transitions`: a chain of `part` is live, started or still waiting.
+    private boolean partLive(Part part) {
+        return pages.stream()
+                    .filter(page -> page.part == part)
+                    .anyMatch(this::liveInChain);
     }
 
     /// Under `transitions`.
@@ -502,14 +602,16 @@ final class DeparturePushRun {
     /// \* A target that refused with a "draining" nack is the fourth trigger (Relearn: it joins L; #3256). An exit whose probe is
     /// \* refused loses that holder the same way (`refused`). A token mismatch is not modelled: no receiver here restarts.
     /// \* observeView takes V (the ring) and L (the drain set d received, and self) together; every target, deliverer and Safe
-    /// \* decision until the next re-plan comes from them. A holder outside V counts no more (Held). The key is owed to every
-    /// \* target that is not a holder (owedTargets): a live page to such a target stays, any other page of d is cancelled
+    /// \* decision until the next re-plan comes from them. A holder outside V counts no more (Held). The key goes to every
+    /// \* target that is not a holder (pushTargets): a live page to such a target stays, any other page of d is cancelled
     /// \* (keepOrCancel; a cancelled page's late ack is not modelled: it only adds a holder whose copy is real), and an owed target
-    /// \* without a page gets one. rf is fixed when the run is built (DHTRebalancer.pushOnDeparture).
+    /// \* without a page gets one. The former replicas are paged too (#4457), and their pages do not hold an exit attempt (Claim);
+    /// \* that their chains start after the others is not modelled, the model allows either order. rf is fixed when the run is
+    /// \* built (DHTRebalancer.pushOnDeparture).
     /// Replanned(d, start, exit, refused) ==
     ///     LET R    == Ring(d)
     ///         excl == Excl(d)
-    ///         rf   == IF start THEN RFOf(R) ELSE rfAt[d]
+    ///         rf   == IF start THEN RFOf(R \cup {d}) ELSE rfAt[d]
     ///         own  == IF start THEN store[d] ELSE IF exit THEN Reread(d) ELSE inv[d]
     ///         held == Held(d, R)
     ///         tgts == IF own THEN DrainTargets(R, d, excl, rf) ELSE {}
@@ -565,21 +667,35 @@ final class DeparturePushRun {
 
         reconciles.incrementAndGet();
         observeView();
+        var gaining = missingPages(Part.GAINING);
+
+        waiting.addAll(missingPages(Part.FORMER));
+
+        return new Plan(gaining);
+    }
+
+    /// Under `transitions`: one part of the re-plan, a chain per target. A live page is kept or cancelled within its own part, so a
+    /// key that changes parts with the ring is paged again in its new one.
+    private List<List<Page>> missingPages(Part part) {
         var desired = new HashMap<NodeId, List<DepartureKey>>();
 
         inventory.values()
                  .stream()
                  .filter(key -> !key.absent && !key.undeliverable)
-                 .forEach(key -> desire(key, desired));
-        pages.stream().filter(this::liveInChain).forEach(page -> keepOrCancel(page, desired));
+                 .forEach(key -> desire(key, part, desired));
+        pages.stream()
+             .filter(page -> page.part == part)
+             .filter(this::liveInChain)
+             .forEach(page -> keepOrCancel(page, desired));
 
-        return new Plan(desired.entrySet()
-                               .stream()
-                               .filter(entry -> !entry.getValue()
-                                                      .isEmpty())
-                               .map(entry -> registerPages(entry.getKey(),
-                                                           entry.getValue()))
-                               .toList());
+        return desired.entrySet()
+                      .stream()
+                      .filter(entry -> !entry.getValue()
+                                             .isEmpty())
+                      .map(entry -> registerPages(entry.getKey(),
+                                                  entry.getValue(),
+                                                  part))
+                      .toList();
     }
 
     /// Under `transitions`, I1: the ring is read ONCE per re-plan, as one snapshot; V, L, the tenures and every target of the
@@ -592,8 +708,19 @@ final class DeparturePushRun {
 
         now.stream().filter(member -> !view.contains(member)).forEach(member -> tenures.merge(member, 1, Integer::sum));
         observed = ring;
+        observedWithSelf = withSelf(ring);
         view = now;
         observedLeaving = leavingSet();
+    }
+
+    /// A leader drops itself from its ring before its push, any other node is still on it: the replica sets before the departure
+    /// are read with this node on the ring in both cases, so both order their targets alike.
+    private ConsistentHashRing<NodeId> withSelf(ConsistentHashRing<NodeId> ring) {
+        var joined = ring.snapshot();
+
+        joined.addNode(node.nodeId());
+
+        return joined;
     }
 
     /// Under `transitions`, P4: a page lives in ONE tenure of its target. It is current iff its target is in V, the last
@@ -609,19 +736,20 @@ final class DeparturePushRun {
         registry.remove(page.correlationId());
     }
 
-    /// Under `transitions`: a key wants a page on every target it is owed to ([#owedTargets]).
-    private void desire(DepartureKey key, Map<NodeId, List<DepartureKey>> desired) {
-        owedTargets(key).forEach(target -> desired.computeIfAbsent(target,
-                                                                   _ -> new ArrayList<>())
-                                                  .add(key));
+    /// Under `transitions`: a key wants a page on every target of the part it still goes to ([#pushTargets]).
+    private void desire(DepartureKey key, Part part, Map<NodeId, List<DepartureKey>> desired) {
+        pushTargets(key, part).forEach(target -> desired.computeIfAbsent(target,
+                                                                         _ -> new ArrayList<>())
+                                                        .add(key));
     }
 
-    /// Under `transitions`, P1, the ONE owed-to definition: planned minus delivered minus lost. Planned: the nodes that gain `key`
-    /// in V ([#drainTargets], read from the last observation); delivered: its confirmed holders ([#safe] at that target); lost: the
-    /// targets that refused with a "draining" nack, terminal within the run, so no re-plan (the exit's re-read re-plan included)
-    /// pages them again. The plan, every re-plan and the cancel of a page compute from it alone; no caller filters again.
-    private List<NodeId> owedTargets(DepartureKey key) {
-        return drainTargets(key.stamp.key()).all()
+    /// Under `transitions`, P1, the ONE sent-to definition: the part's targets minus delivered minus lost. Targets: [#drainTargets],
+    /// read from the last observation; delivered: the key's confirmed holders ([#safe] at that target); lost: the targets that refused
+    /// with a "draining" nack, terminal within the run, so no re-plan (the exit's re-read re-plan included) pages them again. Those of
+    /// the first part are owed the key, those of the second are not. The plan, every re-plan and the cancel of a page compute from it
+    /// alone; no caller filters again.
+    private List<NodeId> pushTargets(DepartureKey key, Part part) {
+        return drainTargets(key.stamp.key()).of(part)
                            .stream()
                            .filter(target -> !safe(key, target, false))
                            .filter(target -> !lost.contains(target))
@@ -646,11 +774,11 @@ final class DeparturePushRun {
                && mayAct(page);
     }
 
-    /// Under `transitions`: a live page stays when its target is still owed one of its keys ([#owedTargets]), and those pairs need
+    /// Under `transitions`: a live page stays when its part still sends its target one of its keys ([#pushTargets]), and those pairs need
     /// no new page; otherwise it is cancelled and stays registered, so a late ack still counts. No other reason cancels it. Only a
     /// [#mayAct(Page)] page gets here (`liveInChain`): one that is not covers nothing, so its keys are desired again.
     private void keepOrCancel(Page page, Map<NodeId, List<DepartureKey>> desired) {
-        var covered = page.keys.stream().filter(key -> owedTargets(key).contains(page.target)).toList();
+        var covered = page.keys.stream().filter(key -> pushTargets(key, page.part).contains(page.target)).toList();
 
         if (covered.isEmpty()) {
             page.cancelled.set(true);
@@ -660,7 +788,7 @@ final class DeparturePushRun {
     }
 
     /// Under `transitions`: Safe(k) = k is safe at one of its deliverers outside `leaving`. A close condition only (the exit, the
-    /// deadline): never a reason to cancel a page ([#owedTargets] decides that).
+    /// deadline): never a reason to cancel a page ([#pushTargets] decides that).
     private boolean isSafe(DepartureKey key, Set<NodeId> leaving, boolean atClose) {
         return safeAtAny(key,
                          drainTargets(key.stamp.key()).deliverers(),
@@ -705,21 +833,24 @@ final class DeparturePushRun {
     }
 
     // --- targets ---
-    /// Every target of one key: the delta targets ([#departureTargets]) plus, when a node of L lies ahead in the key's walk, the
-    /// named prefix and the first node outside L ([#finalPrimaryCandidates]). The deliverers, whose holding makes the key safe, are
-    /// the delta targets when no candidates exist, else only the first node outside L: a node of L may halt with the copy (#3208),
-    /// and a delta target may lie outside the final replica set (#3209).
+    /// Every target of one key: its replica set without L, nobody left out (#4457). First part: the members that gain the key
+    /// ([#gainingTargets]) plus, when a node of L lies ahead in the key's walk, the named prefix and the first node outside L
+    /// ([#finalPrimaryCandidates]). Second part: the other members. The deliverers, whose holding makes the key safe, are the gaining
+    /// members when no candidates exist, else only the first node outside L: a node of L may halt with the copy (#3208), and a gaining
+    /// member may lie outside the final replica set (#3209).
     /// Under `transitions`; read from the last observation only (I1).
     private Targets drainTargets(byte[] key) {
         var excluded = observedLeaving;
-        var delta = departureTargets(key, excluded);
+        var newSet = observed.nodesFor(key, replicationFactor, candidate -> !excluded.contains(candidate));
+        var gaining = gainingTargets(key, newSet, excluded);
         var candidates = finalPrimaryCandidates(key, excluded);
         var deliverers = candidates.isEmpty()
-                         ? delta
+                         ? gaining
                          : candidates.stream().filter(candidate -> !excluded.contains(candidate)).toList();
+        var first = Stream.concat(gaining.stream(), candidates.stream()).distinct().toList();
+        var former = newSet.stream().filter(target -> !first.contains(target)).toList();
 
-        return new Targets(Stream.concat(delta.stream(), candidates.stream()).distinct().toList(),
-                           deliverers);
+        return new Targets(first, former, deliverers);
     }
 
     /// The primary of the key's FINAL replica set, whichever L entries turn out stale (#3208, #3209): the named prefix of the walk
@@ -743,33 +874,24 @@ final class DeparturePushRun {
                      .toList();
     }
 
-    /// Post-departure delta targets (issue #427, D3): the responsible set without L, less the current replicas outside L when self
-    /// is still a ring member, the set is full and every node of L is still in the ring; otherwise the whole new set (idempotent
-    /// versioned puts make a resend to an existing replica harmless).
-    private List<NodeId> departureTargets(byte[] key, Set<NodeId> excluded) {
-        var newSet = observed.nodesFor(key, replicationFactor, candidate -> !excluded.contains(candidate));
-        var currentSet = observed.nodesFor(key, replicationFactor);
+    /// The members of `newSet` that gain the key when this node leaves (issue #427, D3): those outside its replica set before the
+    /// departure, read with this node on the ring. All of `newSet` when no gaining member can be told: this node was no replica of the
+    /// key, the set is not full, or another node of L already left the ring.
+    private List<NodeId> gainingTargets(byte[] key, List<NodeId> newSet, Set<NodeId> excluded) {
+        var before = observedWithSelf.nodesFor(key, replicationFactor);
+        var known = before.contains(node.nodeId()) && newSet.size() >= replicationFactor && observedWithSelf.nodes()
+                                                                                                            .containsAll(excluded);
 
-        return currentSet.contains(node.nodeId()) && newSet.size() >= replicationFactor && view.containsAll(excluded)
-               ? excludeExistingReplicas(newSet, currentSet, excluded)
+        return known
+               ? newSet.stream()
+                       .filter(candidate -> !before.contains(candidate))
+                       .toList()
                : newSet;
-    }
-
-    private static List<NodeId> excludeExistingReplicas(List<NodeId> newSet,
-                                                        List<NodeId> currentSet,
-                                                        Set<NodeId> excluded) {
-        var existing = new HashSet<>(currentSet);
-
-        existing.removeAll(excluded);
-
-        return newSet.stream()
-                     .filter(candidate -> !existing.contains(candidate))
-                     .toList();
     }
 
     // --- pages ---
     /// Under `transitions`: one target's keys split by the page budget, each page tagged with the target's current tenure.
-    private List<Page> registerPages(NodeId target, List<DepartureKey> keys) {
+    private List<Page> registerPages(NodeId target, List<DepartureKey> keys, Part part) {
         var byStamp = new IdentityHashMap<KeyStamp, DepartureKey>();
 
         keys.forEach(key -> byStamp.put(key.stamp, key));
@@ -780,18 +902,19 @@ final class DeparturePushRun {
                    .stream()
                    .map(page -> registerPage(target,
                                              page.stream().map(byStamp::get).toList(),
+                                             part,
                                              false))
                    .toList();
     }
 
     /// Under `transitions`.
-    private Page registerPage(NodeId target, List<DepartureKey> keys, boolean split) {
-        return registerPage(target, tenures.getOrDefault(target, 0), keys, split);
+    private Page registerPage(NodeId target, List<DepartureKey> keys, Part part, boolean split) {
+        return registerPage(target, tenures.getOrDefault(target, 0), keys, part, split);
     }
 
     /// Under `transitions`.
-    private Page registerPage(NodeId target, int tenure, List<DepartureKey> keys, boolean split) {
-        var page = new Page(this, target, tenure, keys, split);
+    private Page registerPage(NodeId target, int tenure, List<DepartureKey> keys, Part part, boolean split) {
+        var page = new Page(this, target, tenure, keys, part, split);
 
         registry.put(page.correlationId(), page);
         pages.add(page);
@@ -799,10 +922,24 @@ final class DeparturePushRun {
         return page;
     }
 
-    /// The end of a chain is an exit trigger; whether a chain still counts is [#liveInChain(Page)]'s answer, not a counter.
+    /// The end of a first part's chain may start the second part and is an exit trigger; the end of a second part's chain only closes a
+    /// run whose probe has passed. Whether a chain still counts is [#liveInChain(Page)]'s answer, not a counter.
     @Contract
     private void startChain(List<Page> chain) {
-        runChain(chain, 0).onResultRun(this::maybeExit);
+        runChain(chain, 0).onResultRun(chain.getFirst().part == Part.GAINING
+                                       ? this::firstPartChainEnded
+                                       : this::secondPartChainEnded);
+    }
+
+    @Contract
+    private void firstPartChainEnded() {
+        startSecondPart();
+        maybeExit();
+    }
+
+    @Contract
+    private void secondPartChainEnded() {
+        transition(this::closeAfterSecondPart);
     }
 
     private Promise<Unit> runChain(List<Page> chain, int index) {
@@ -996,6 +1133,7 @@ final class DeparturePushRun {
                      .map(half -> registerPage(page.target,
                                                page.tenure,
                                                List.copyOf(half),
+                                               page.part,
                                                false))
                      .toList();
     }
@@ -1028,6 +1166,7 @@ final class DeparturePushRun {
                                  .map(key -> registerPage(page.target,
                                                           page.tenure,
                                                           List.of(key),
+                                                          page.part,
                                                           true))
                                  .toList()
                       : List.<Page> of();
@@ -1084,7 +1223,7 @@ final class DeparturePushRun {
 
     // --- acks ---
     /// Under `transitions`: a "draining" nack, on a data page or on a probe alike (the class comes from the nack's cause, never
-    /// from the page type, ac517fb077), refuses the target for the rest of the run; it leaves the owed set ([#owedTargets]).
+    /// from the page type, ac517fb077), refuses the target for the rest of the run; no page goes to it any more ([#pushTargets]).
     private AttemptResult drained(NodeId target) {
         lost.add(target);
 
@@ -1103,7 +1242,7 @@ final class DeparturePushRun {
         }
 
         if (outcome == AttemptResult.FAILED && !page.isProbe()) {
-            holderLost(page.target,
+            holderLost(page,
                        ack.draining()
                        ? "draining"
                        : "token mismatch");
@@ -1152,7 +1291,7 @@ final class DeparturePushRun {
     }
 
     // --- exit ---
-    /// Trigger 3: when nothing sendable is owed and no chain runs, one exit attempt at a time.
+    /// Trigger 3: when nothing sendable is owed and no chain of the first part runs, one exit attempt at a time.
     @Contract
     private void maybeExit() {
         if (transition(this::claimExit)) {
@@ -1160,12 +1299,13 @@ final class DeparturePushRun {
         }
     }
 
-    /// Under `transitions`. No exit starts once the attempts deadline passed, by the clock [#probeStopped] reads: its probes end
+    /// Under `transitions`. A run whose probe has passed and that only waits for the second part ([#closeAfterSecondPart]) probes no more.
+    /// No exit starts once the attempts deadline passed, by the clock [#probeStopped] reads: its probes end
     /// unsent at once, and each end would start the next exit in the same call stack until the deadline timer ran.
     private boolean claimExit() {
-        var ready = !closed && !closing && !exitInFlight && Time.nanos() < attemptsDeadline && pages.stream()
-                                                                                                    .noneMatch(this::liveInChain) && owed(false).stream()
-                                                                                                                                         .allMatch(key -> key.absent);
+        var onlySecondPartLeft = partLive(Part.FORMER) && owed(true).isEmpty();
+        var ready = !closed && !closing && !exitInFlight && Time.nanos() < attemptsDeadline && !onlySecondPartLeft && !partLive(Part.GAINING) && owed(false).stream()
+                                                                                                                                                     .allMatch(key -> key.absent);
 
         exitInFlight = exitInFlight || ready;
 
@@ -1223,9 +1363,10 @@ final class DeparturePushRun {
     }
 
     /// Send an EMPTY page to every holder Safe relies on; pass iff each answers in its tenure with its token before the attempts
-    /// deadline, and no holder was lost meanwhile (a loss between a passed probe and the close re-opens the run).
+    /// deadline, no page of the first part told of a loss meanwhile (its re-plan may have paged another node, which the close would
+    /// drop) and every key is covered by a passed probe then.
     private Unit probe(Set<NodeId> reliedOn) {
-        var lossesAtStart = holderLosses.get();
+        var lossesAtStart = firstPartLosses.get();
         var mark = transition(this::nextMark);
         var probes = transition(() -> registerProbes(reliedOn));
 
@@ -1239,6 +1380,7 @@ final class DeparturePushRun {
         return reliedOn.stream()
                        .map(target -> registerPage(target,
                                                    List.of(),
+                                                   Part.GAINING,
                                                    false))
                        .toList();
     }
@@ -1286,7 +1428,7 @@ final class DeparturePushRun {
 
         transition(() -> markProbed(passed, mark));
         transition(() -> retireProbes(probes));
-        if (passed.size() == probes.size() && transition(() -> closeIfClean(lossesAtStart))) {
+        if (passed.size() == probes.size() && firstPartLosses.get() == lossesAtStart && transition(this::closeIfClean)) {
             return;
         }
         // P3: past the deadline the deadline probe round owns the close; a probe the deadline cut short proves no loss.
@@ -1296,17 +1438,17 @@ final class DeparturePushRun {
 
         transition(this::releaseExit);
         // Only an explicit refusal is a lost holder; an unanswered probe is not, and triggers no re-push.
-        refused.forEach(target -> holderLost(target, "probe refused"));
+        refused.forEach(probe -> holderLost(probe, "probe refused"));
         maybeExit();
     }
 
-    /// The targets whose probe answer refused it (a draining nack or a token mismatch).
-    private static List<NodeId> refusedProbes(List<Page> probes, List<Result<AttemptResult>> results) {
+    /// The probes whose answer refused them (a draining nack or a token mismatch).
+    private static List<Page> refusedProbes(List<Page> probes, List<Result<AttemptResult>> results) {
         return IntStream.range(0,
                                probes.size())
                         .filter(i -> results.get(i)
                                             .fold(_ -> false, result -> result == AttemptResult.FAILED))
-                        .mapToObj(i -> probes.get(i).target)
+                        .mapToObj(probes::get)
                         .toList();
     }
 
@@ -1340,15 +1482,20 @@ final class DeparturePushRun {
         return Unit.unit();
     }
 
-    /// Under `transitions`: closes when no holder was lost since the probe started and nothing is owed.
-    private boolean closeIfClean(int lossesAtStart) {
-        var clean = holderLosses.get() == lossesAtStart && owed(true).isEmpty() && !closed;
+    /// Under `transitions`: closes when the second part has ended and nothing is owed. A lost holder leaves its keys owed here: its
+    /// record is gone, and a new one is covered by no probe yet. A loss told by a page of the second part alone repeats no probe.
+    private boolean closeIfClean() {
+        return ! partLive(Part.FORMER)
+               && owed(true).isEmpty()
+               && closeUnder(false);
+    }
 
-        if (clean) {
-            closeUnder(false);
-        }
-
-        return clean;
+    /// Under `transitions`, at the end of a second part's chain: closes a run whose probe has passed. It never starts an exit attempt: a
+    /// key found owed here is left to the re-plan that is to page it, or to the deadline's report.
+    private boolean closeAfterSecondPart() {
+        return ! closing
+               && !partLive(Part.GAINING)
+               && closeIfClean();
     }
 
     // --- close ---
@@ -1428,9 +1575,11 @@ final class DeparturePushRun {
     /// ```tla DHTDepartureDrain:Halt
     /// \* d closes and halts with its in-memory store; the report (`delivered`) is Safe at the close (SafeAt: a holder among the
     /// \* key's deliverers that passes a probe sent after its ack) and outlives d. Three closes:
-    /// \* - the exit (clean): Claim (claimExit: no live page, the key Safe in the last observation), then afterReread re-reads the
-    /// \*   inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets, probe,
-    /// \*   closeIfClean). A page that re-plan registered does not hold the close (closeUnder drops it);
+    /// \* - the exit (clean): Claim (claimExit: no live page of the first part, the key Safe in the last observation), then afterReread
+    /// \*   re-reads the inventory and re-plans with V and L observed afresh, and the key is Safe through a probe there (probeTargets,
+    /// \*   probe), and the second part has ended (closeIfClean, closeAfterSecondPart): no page of d is left. A first-part page that
+    /// \*   re-plan registered does not hold the close (closeUnder drops it). "a holder lost
+    /// \*   after a clean probe" covers a holder closing its store between its probe and the exit;
     /// \* - the deadline with nothing it could still send (`stuck`, closeUnder from onDeadline): no live page, the observation
     /// \*   current, no refusal still to re-plan, and no deliverer in it but refused ones, so the key stays owed until the attempts
     /// \*   deadline closes the run with it owed;
@@ -1440,7 +1589,7 @@ final class DeparturePushRun {
     /// \* (Deliver, Retargeted, the start's no-target report).
     /// Halt(d) ==
     ///     /\ phase[d] = "pushing"
-    ///     /\ LET clean == Claim(d) /\ ExitSafe(d)
+    ///     /\ LET clean == Claim(d) /\ ExitSafe(d) /\ \A p \in pages : p.from # d
     ///            stuck == /\ \A p \in pages : p.from # d
     ///                     /\ view[d] = Ring(d) /\ ~Relearn(d)
     ///                     /\ inv[d] /\ SafeBy(d, view[d], leaving[d]) = {}

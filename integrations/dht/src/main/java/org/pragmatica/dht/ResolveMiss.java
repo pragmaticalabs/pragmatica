@@ -28,7 +28,9 @@ package org.pragmatica.dht;
 /// @param rSetAnswered  R-set replies received when this was reported; replies after the quorum resolved count,
 ///                      so it can exceed the quorum but never proves a straggler was heard
 /// @param probed        non-R-set ring members probed by the bounded fallback
-/// @param probesFailed  probes that timed out or were refused (each read as empty)
+/// @param probesFailed  probes that timed out, were not delivered, or were refused by a node that is leaving or could not read its store
+///                      (each read as empty); an answer as a replica catching up is not one, because that is what a node
+///                      outside the replica set answers
 /// @param unprobed      non-R-set ring members the probe bound left unread
 /// @param elapsedMillis time from the R-set read starting to this report
 /// @param lateValueFrom the replica whose reply carried a value AFTER the quorum resolved empty, or empty
@@ -65,9 +67,9 @@ public record ResolveMiss(String keyHex,
                                departed);
     }
 
-    /// True only when nothing could have hidden a copy: no late reply carried a value, every R-set member was
-    /// targeted and answered, no probe failed, and the probe covered the rest of the ring. This cannot tell a key
-    /// that was never written from one that was lost, so it is named for what it observed, not for a cause.
+    /// True only when no late reply carried a value, every R-set member was targeted and answered, no probe failed, and the
+    /// probe covered the rest of the ring. This cannot tell a key that was never written from one that was lost, so it is
+    /// named for what it observed, not for a cause.
     public boolean absentEverywhere() {
         return lateValueFrom.isEmpty()
                && departed == 0

@@ -328,12 +328,13 @@ class DHTRebalancerTest {
         }
 
         @Test
-        void pushOnDeparture_uniquelyHeldKey_pushedToNewcomerWithAck() {
+        void pushOnDeparture_uniquelyHeldKey_pushedToEveryRemainingReplicaWithAck_newcomerFirst() {
             var ring = fiveNodeRing();
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, CONFIG);
             var replicationFactor = CONFIG.effectiveReplicationFactor(ring.nodeCount());
             var probe = findKeyWithNewcomer(ring, LOCAL, replicationFactor);
-            var expectedTargets = departureTargets(ring, probe, LOCAL, replicationFactor);
+            var newcomers = departureTargets(ring, probe, LOCAL, replicationFactor);
+            var expectedTargets = ring.nodesFor(probe, replicationFactor, candidate -> !candidate.equals(LOCAL));
 
             node.putLocal(probe, value("payload")).await();
 
@@ -349,6 +350,7 @@ class DHTRebalancerTest {
             pushes.forEach(response -> assertThat(response.ackRequested()).isTrue());
             pushes.forEach(response -> assertThat(response.sender()).isEqualTo(LOCAL));
             assertThat(network.targets()).containsExactlyInAnyOrderElementsOf(expectedTargets);
+            assertThat(network.targets().subList(0, newcomers.size())).as("the nodes that gain the key come first").containsExactlyInAnyOrderElementsOf(newcomers);
             assertThat(pushedKeys(pushes)).contains(asString(probe));
             assertThat(observer.incompleteCount()).isZero();
         }
@@ -392,8 +394,9 @@ class DHTRebalancerTest {
             return reference.get() == null;
         }
 
+        /// #4457: an existing replica may still be catching up, and the ring cannot tell, so it is sent the key like a newcomer.
         @Test
-        void pushOnDeparture_alreadyReplicatedKey_notReSentToExistingReplicas() {
+        void pushOnDeparture_alreadyReplicatedKey_sentToExistingReplicasToo() {
             var ring = fiveNodeRing();
             var node = dhtNode(LOCAL, memoryStorageEngine(), ring, CONFIG);
             var replicationFactor = CONFIG.effectiveReplicationFactor(ring.nodeCount());
@@ -408,7 +411,8 @@ class DHTRebalancerTest {
 
             DeparturePushes.push(rebalancer, new RecordingObserver()).await();
 
-            assertThat(network.targets()).doesNotContainAnyElementsOf(existingReplicas);
+            assertThat(existingReplicas).as("control: the key has replicas besides this node").isNotEmpty();
+            assertThat(network.targets()).containsAll(existingReplicas);
             assertThat(network.targets()).doesNotContain(LOCAL);
         }
 
@@ -1229,7 +1233,7 @@ class DHTRebalancerTest {
 
         /// #2684 F3: self in ring, RF 2, co-drainer B pruned. The key is sole because the node X now in B's slot may never have held
         /// it, so targeting must not treat X as an existing holder: X is pushed to, and as the only target that acks, it delivers the
-        /// key.
+        /// key: nothing is owed at the end, although the other target stays silent.
         @Test
         @Timeout(20)
         void pushOnDeparture_coDrainerPruned_soleKeyPushedToTheSubstituteToo() {
@@ -1244,6 +1248,7 @@ class DHTRebalancerTest {
 
             assertThat(network.targets()).as("the substitute in the pruned co-drainer's slot is a target").contains(substitute);
             assertThat(run.report().soleCopyAtRisk()).isZero();
+            assertThat(run.report().owed()).as("the substitute's copy delivers the key").isZero();
         }
 
         private static void holdOpen(CountDownLatch entered, CountDownLatch release) {
@@ -1308,7 +1313,9 @@ class DHTRebalancerTest {
             var run = unackedPageUnder(network, "b-wait");
 
             assertThat(run.elapsedMillis()).isLessThan(1_500);
-            assertThat(network.sends()).hasSize(1);
+            assertThat(network.targets()).as("one page to each of the two replicas left, none sent again")
+                                         .hasSize(2)
+                                         .doesNotHaveDuplicates();
             assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
         }
 
@@ -1320,7 +1327,9 @@ class DHTRebalancerTest {
             var run = unackedPageUnder(network, "b-pause");
 
             assertThat(run.elapsedMillis()).isLessThan(1_500);
-            assertThat(network.sends()).hasSize(1);
+            assertThat(network.targets()).as("one page to each of the two replicas left, none sent again")
+                                         .hasSize(2)
+                                         .doesNotHaveDuplicates();
             assertThat(run.report().soleCopyAtRisk()).isEqualTo(1);
         }
 

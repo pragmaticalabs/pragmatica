@@ -5,6 +5,7 @@ import static org.pragmatica.dht.TestVersions.writeVersionAt;
 import org.junit.jupiter.api.Test;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.ProtocolMessage;
+import org.pragmatica.consensus.topology.MembershipDecision;
 import org.pragmatica.dht.DHTMessage.Readiness;
 import org.pragmatica.lang.Option;
 
@@ -19,6 +20,8 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.dht.DHTAntiEntropy.dhtAntiEntropy;
 import static org.pragmatica.dht.DHTNode.dhtNode;
+import static org.pragmatica.dht.DHTRebalancer.dhtRebalancer;
+import static org.pragmatica.dht.DHTTopologyListener.dhtTopologyListener;
 import static org.pragmatica.dht.DistributedDHTClient.distributedDHTClient;
 import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine;
 
@@ -103,7 +106,8 @@ class DHTReplicationChangeTest {
     /// The transitional quorums are what protect a value written by a node that has NOT YET applied the change (it
     /// writes at W_old) after two of the three replicas have already caught up: a coordinator still settling reads
     /// R_t = 3 and reaches the one replica holding it. With R_new = 2 it would read two caught-up, authoritative
-    /// "absent" answers and return a false "absent".
+    /// "absent" answers and return a false "absent". That replica is still catching up, so its answer does not count (#4457): the
+    /// read is refused until it has caught up, and answers the value from then on.
     @Test
     void laggingWriterAtTheOldQuorum_isReadByASettlingCoordinator() {
         var cluster = new Cluster(5, factors(3, 1));
@@ -122,7 +126,17 @@ class DHTReplicationChangeTest {
         cluster.dropPutsTo = Set.of();
 
         assertThat(cluster.config(coordinator).readQuorum()).as("arming: the coordinator is still settling").isEqualTo(3);
-        assertThat(cluster.read(coordinator)).as("never a false absent").isEqualTo(Option.some("v"));
+        assertThat(cluster.refusesRead(coordinator)).as("two of three answers count: a retryable refusal, never a false absent").isTrue();
+
+        cluster.catchUp(3);
+
+        assertThat(cluster.config(coordinator).readQuorum()).as("still settling: R_t").isEqualTo(3);
+        assertThat(cluster.read(coordinator)).as("the refusal ends with the catch-up").isEqualTo(Option.some("v"));
+
+        cluster.settle(CHANGE, 3);
+
+        assertThat(replicas).as("the value is on every replica").allMatch(cluster::holds);
+        assertThat(replicas).as("and every replica reads it").allMatch(id -> cluster.read(id).equals(Option.some("v")));
     }
 
     /// A second change while the first is still settling keeps the strictest quorums of all of them.
@@ -1108,8 +1122,9 @@ class DHTReplicationChangeTest {
     }
 
     /// #1777 R1c on track 3: a remove writes a tombstone, and a tombstone sized under the old factors is fenced like a put.
-    /// A writer still on the old change has its remove refused (typed, retriable), and the value stays readable; once it
-    /// applies the change, the remove succeeds and the key reads absent.
+    /// A writer still on the old change has its remove refused (typed, retriable), and the value stays: reads are refused while the
+    /// replicas catch up for the change (#4457), then answer it. Once the writer applies the change, the remove succeeds and the
+    /// key reads absent.
     @Test
     void removeFromAWriterOnTheOldChange_isRefused_untilItAppliesTheChange() {
         var cluster = new Cluster(5, shortTimeout(3, 1));
@@ -1124,7 +1139,12 @@ class DHTReplicationChangeTest {
         boolean stale = refused.fold(cause -> cause instanceof DHTError.ReplicationChangeStale, _ -> false);
 
         assertThat(stale).as("typed, retriable refusal: " + refused).isTrue();
-        assertThat(cluster.read(applier)).as("the refused tombstone removed nothing").isEqualTo(Option.some("v"));
+        assertThat(cluster.refusesRead(applier)).as("every replica is catching up: a retryable refusal, never absent").isTrue();
+
+        cluster.catchUpOnly(replicas.toArray(NodeId[]::new));
+
+        assertThat(replicas).as("the refused tombstone removed nothing: the value is on every replica").allMatch(cluster::holds);
+        assertThat(replicas).as("the refusal ends with the catch-up").allMatch(id -> cluster.read(id).equals(Option.some("v")));
 
         cluster.nodes.get(writer).resolveReplication(factors(3, 2), CHANGE);
 
@@ -1181,6 +1201,33 @@ class DHTReplicationChangeTest {
         assertThat(cluster.nodes.values()).allMatch(node -> node.replicationCaughtUpVersion() == CHANGE);
     }
 
+    /// #4457, the intended limit: a holder that is silent but still counted a member may have acknowledged a write no other
+    /// replica has, so after the factors are raised every read is refused for as long as it stays silent. There is no time bound;
+    /// the way out is its answer or its removal. Once it is declared dead the others serve what they hold.
+    @Test
+    void factorsRaised_silentLiveHolder_readsAreRefused_untilItIsDeclaredDead() {
+        var cluster = new Cluster(5, shortTimeout(3, 2));
+        var replicas = cluster.replicasOf(KEY, 3);
+        var silent = replicas.getFirst();
+        var otherHolder = replicas.get(1);
+        var others = cluster.nodes.keySet().stream().filter(id -> !id.equals(silent)).toList();
+
+        cluster.putReachingOnly(otherHolder, silent, otherHolder);
+        assertThat(cluster.read(otherHolder)).as("control: served before the change").isEqualTo(Option.some("v"));
+
+        cluster.silent = Set.of(silent);
+        cluster.changeAll(shortTimeout(4, 3));
+        cluster.catchUpOnly(others.toArray(NodeId[]::new));
+
+        assertThat(others).as("the silent holder is still a member: refused through every node").allMatch(cluster::refusesRead);
+
+        cluster.declareDead(silent);
+        cluster.catchUpOnly(others.toArray(NodeId[]::new));
+
+        assertThat(others).as("the silent holder is out of the ring: served through every node")
+                          .allMatch(id -> cluster.read(id).equals(Option.some("v")));
+    }
+
     private static DHTConfig factors(int replicationFactor, int confirmationFactor) {
         return DHTConfig.DEFAULT.withFactors(replicationFactor, confirmationFactor).unwrap();
     }
@@ -1210,6 +1257,8 @@ class DHTReplicationChangeTest {
         final Map<NodeId, DistributedDHTClient> clients = new LinkedHashMap<>();
         final AtomicInteger fallbackResolutions = new AtomicInteger();
         volatile Set<NodeId> dropPutsTo = Set.of();
+        /// Members that receive nothing, so they answer nothing; no liveness view reports them dead.
+        volatile Set<NodeId> silent = Set.of();
         volatile boolean holdPuts;
         final List<Map.Entry<NodeId, DHTMessage.PutRequest>> held = new java.util.ArrayList<>();
         volatile boolean holdRemoves;
@@ -1257,6 +1306,17 @@ class DHTReplicationChangeTest {
             assertThat(nodes.keySet().stream().filter(id -> !reached.contains(id)))
                 .as("arming: only the reached replicas hold the value")
                 .noneMatch(this::holds);
+        }
+
+        /// Every other node removes `dead` from its ring through its topology listener, as on a membership removal.
+        void declareDead(NodeId dead) {
+            nodes.remove(dead);
+
+            var decision = MembershipDecision.nodeRemoved(dead, List.copyOf(nodes.keySet()));
+
+            nodes.forEach((id, node) -> dhtTopologyListener(node,
+                                                            dhtRebalancer(node, AcceptingNetwork.accepting(this::route)),
+                                                            antiEntropies.get(id)).onNodeRemoved(decision));
         }
 
         void changeAll(DHTConfig config) {
@@ -1339,6 +1399,13 @@ class DHTReplicationChangeTest {
                           .fold(cause -> cause instanceof DHTError.NotCaughtUp, value -> value.isPresent());
         }
 
+        boolean refusesRead(NodeId reader) {
+            return clients.get(reader)
+                          .get(KEY)
+                          .await()
+                          .fold(cause -> cause instanceof DHTError.NotCaughtUp, _ -> false);
+        }
+
         void catchUp(int rounds) {
             for (int round = 0; round < rounds; round++) {
                 antiEntropies.values().forEach(DHTAntiEntropy::catchUpNow);
@@ -1366,6 +1433,10 @@ class DHTReplicationChangeTest {
         }
 
         void route(NodeId target, ProtocolMessage message) {
+            if (silent.contains(target)) {
+                return;
+            }
+
             var node = nodes.get(target);
             var antiEntropy = antiEntropies.get(target);
             var client = clients.get(target);

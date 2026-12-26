@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -56,7 +57,7 @@ class DrainLeaderChangeRedsTest {
     private static final Duration LONG_ENOUGH = Duration.ofSeconds(8);
     private static final AutoHealConfig SHORT_GRACE = AutoHealConfig.DEFAULT.withProvisioningTimeout(timeSpan(3).seconds());
 
-    private final LedgerIssuerHarness h = new LedgerIssuerHarness();
+    private final LedgerIssuerHarness h = LedgerIssuerHarness.withBriefDrainWindow();
     private final AtomicReference<Option<LeaderValue>> oldAuthority = new AtomicReference<>(Option.some(LedgerIssuerHarness.LEADER));
     private final AtomicInteger oldApplies = new AtomicInteger();
     private ClusterTopologyManager oldLeader;
@@ -188,7 +189,12 @@ class DrainLeaderChangeRedsTest {
         }
     }
 
-    private ClusterTopologyManager manager(AutoHealConfig autoHeal, TopologyDrains drains) {
+    private static ClusterTopologyManager manager(AutoHealConfig autoHeal, TopologyDrains drains) {
+        return manager(autoHeal, drains, _ -> {});
+    }
+
+    /// The real manager over `drains`; `fsmCall` is what an accepted drain tells membership.
+    static ClusterTopologyManager manager(AutoHealConfig autoHeal, TopologyDrains drains, Consumer<NodeId> fsmCall) {
         var self = NodeInfo.nodeInfo(SELF, NodeAddress.nodeAddress("localhost", 5000).unwrap());
         var peer = NodeInfo.nodeInfo(nodeId("node-a").unwrap(), NodeAddress.nodeAddress("localhost", 5001).unwrap());
         var config = new TopologyConfig(SELF, 5, timeSpan(60).seconds(), timeSpan(1).seconds(), List.of(self, peer));
@@ -205,7 +211,7 @@ class DrainLeaderChangeRedsTest {
                                                              DrainEntryOwnershipTest::clusterConfig,
                                                              _ -> Promise.success(List.of()),
                                                              () -> ClusterPhase.NORMAL,
-                                                             drains.sink(_ -> {}),
+                                                             drains.sink(fsmCall),
                                                              drains::clear,
                                                              Option::none,
                                                              liveness);

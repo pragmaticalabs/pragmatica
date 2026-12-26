@@ -42,14 +42,15 @@ public sealed interface DHTMessage extends ProtocolMessage {
 
     /// Whether a replica's answers for a partition are authoritative (#1777 track 2). A node that became a
     /// replica through a ring change is [#CATCHING_UP] until handoff or anti-entropy has filled it: its
-    /// "absent" is no evidence of absence and must not vote. [#UNKNOWN] is the codec sentinel (an ordinal
-    /// this build does not have) and is consumed as a refusal, never as serving.
+    /// "absent" is no evidence of absence and must not vote. [#UNKNOWN] has two meanings: the
+    /// node was asked and cannot say what it holds (it is closed to reads because it is leaving, or its store could not be read), and
+    /// the codec sentinel (an ordinal this build does not have). Both are consumed as a refusal, never as serving.
     @Codec
     enum Readiness {
         SERVING,
         CATCHING_UP,
         UNKNOWN;
-        /// Whether an absent answer from a replica in this state counts as evidence of absence.
+        /// Whether an answer from a replica in this state, an entry or its absence, counts toward the read quorum.
         public boolean authoritative() {
             return this == SERVING;
         }
@@ -432,7 +433,7 @@ public sealed interface DHTMessage extends ProtocolMessage {
 
     /// A verified single-replica read of a CONTENT-ADDRESSED key (A6): `sha256` is the digest the value hashes to. The
     /// replica answers only while it is fresh for the key's partition and authoritative for it ([RepairPlane]); otherwise
-    /// it answers as a replica catching up, which the reader takes as a miss. A get (`existsOnly` false) is answered
+    /// it answers [Readiness#UNKNOWN], which the reader takes as a miss. A get (`existsOnly` false) is answered
     /// with a [GetResponse], which the reader hash-checks; an exists (`existsOnly` true) with an [ExistsResponse] that
     /// is positive only if the replica's own copy hashes to `sha256`.
     record VerifiedReadRequest(String requestId, NodeId sender, byte[] key, byte[] sha256, boolean existsOnly) implements DHTMessage {

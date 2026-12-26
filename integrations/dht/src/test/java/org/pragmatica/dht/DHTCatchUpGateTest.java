@@ -29,6 +29,7 @@ import org.pragmatica.lang.Result;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
 import org.pragmatica.lang.utils.Causes;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -276,30 +277,213 @@ class DHTCatchUpGateTest {
         assertThat(cluster.holds(joiner, key)).isTrue();
     }
 
-    /// H2: a live-but-silent source (SUSPECT, a backpressured lane) must not hold a partition catching up once a
-    /// serving source has answered: the timed-out round decides on the answers in hand.
+    /// H2: a live-but-silent source (SUSPECT, a backpressured lane) must not hold a partition catching up once the serving
+    /// answers in hand reach every write quorum of the previous set: RF - W + 1 of it, 2 at RF 3 and W 2. The displaced holder
+    /// is silent and both co-replicas serve, so the timed-out round decides; with a co-replica silent too, one serving answer
+    /// may be the replica an acknowledged write missed, and the partition stays catching up.
     @Test
-    void silentSource_doesNotBlockCatchUp_onceAServingSourceAnswered() throws InterruptedException {
-        var cluster = Cluster.of(5, timeSpan(1).millis());
+    void silentSource_doesNotBlockCatchUp_onceAServingSourceAnswered() {
+        var clock = new ManualClock();
+        var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
         var joiner = new NodeId("node-5");
         var key = cluster.keyGainedBy(joiner, "h2-answered");
 
         cluster.seedOnReplicas(key);
         cluster.joinWithoutCatchUp(joiner);
 
+        var coReplica = cluster.replicasOf(key).stream().filter(id -> !id.equals(joiner)).findFirst().orElseThrow();
+        var partition = cluster.partitionOf(key);
+
+        cluster.silence(cluster.displacedHolderOf(key));
+        cluster.silence(coReplica);
+        cluster.member(joiner).antiEntropy().catchUpNow();
+        clock.advanceMillis(60);
+        cluster.member(joiner).antiEntropy().catchUpNow();
+
+        assertThat(cluster.member(joiner).node().readiness(partition)).as("two silent: one serving answer is not enough")
+                                                                      .isEqualTo(Readiness.CATCHING_UP);
+
+        cluster.unsilence(coReplica);
+        clock.advanceMillis(60);
+        cluster.member(joiner).antiEntropy().catchUpNow();
+
+        assertThat(cluster.member(joiner).node().readiness(partition)).as("control: the fresh round waits on the silent source")
+                                                                      .isEqualTo(Readiness.CATCHING_UP);
+
+        clock.advanceMillis(60);
+        cluster.member(joiner).antiEntropy().catchUpNow();
+
+        assertThat(cluster.member(joiner).node().readiness(partition)).as("one silent: the round decides").isEqualTo(Readiness.SERVING);
+        assertThat(cluster.holds(joiner, key)).as("filled from the serving sources that answered").isTrue();
+    }
+
+    /// A node pending since boot does not know its previous set: it may itself have been the third holder and have lost its
+    /// copy, so only its co-replicas count and one silent co-replica keeps the partition catching up until it answers.
+    @Test
+    void silentCoReplica_ofANodePendingSinceBoot_keepsItCatchingUpUntilItAnswers() {
+        var clock = new ManualClock();
+        var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
+        var joiner = new NodeId("node-5");
+        var key = cluster.keyGainedBy(joiner, "h2-boot");
+
+        cluster.seedOnReplicas(key);
+        cluster.joinWithoutCatchUp(joiner);
+
         var silent = cluster.replicasOf(key).stream().filter(id -> !id.equals(joiner)).findFirst().orElseThrow();
+        var partition = cluster.partitionOf(key);
 
         cluster.silence(silent);
         cluster.member(joiner).antiEntropy().catchUpNow();
+        clock.advanceMillis(60);
+        cluster.member(joiner).antiEntropy().catchUpNow();
 
-        assertThat(cluster.member(joiner).node().readiness(cluster.partitionOf(key))).as("control: the round waits on the silent source")
+        assertThat(cluster.member(joiner).node().readiness(partition)).isEqualTo(Readiness.CATCHING_UP);
+
+        cluster.unsilence(silent);
+        clock.advanceMillis(60);
+        cluster.member(joiner).antiEntropy().catchUpNow();
+
+        assertThat(cluster.member(joiner).node().readiness(partition)).isEqualTo(Readiness.SERVING);
+        assertThat(cluster.holds(joiner, key)).isTrue();
+    }
+
+    /// The other end of the rule: a silent holder that never answers again stops blocking when the ring drops it. The newcomer
+    /// gained the partition because one holder left; of the two that remain one is silent, so it waits; the silent one is
+    /// removed, and the next tick completes from the sources that are left.
+    @Test
+    void silentHolder_blocksTheCatchUp_onlyUntilItsRemoval() {
+        var clock = new ManualClock();
+        var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
+        var leaving = new NodeId("node-0");
+        var gained = cluster.keyGainedOnRemoval(leaving, "h2-removed");
+        var newcomer = gained.newcomer();
+        var partition = cluster.partitionOf(gained.key());
+
+        cluster.seedOnReplicas(gained.key());
+
+        var silent = cluster.replicasOf(gained.key()).stream().filter(id -> !id.equals(leaving)).findFirst().orElseThrow();
+
+        cluster.silence(silent);
+        cluster.removeThroughListeners(leaving, newcomer);
+
+        for (int tick = 0; tick < 3; tick++) {
+            clock.advanceMillis(60);
+            cluster.member(newcomer).antiEntropy().catchUpNow();
+        }
+
+        assertThat(cluster.member(newcomer).node().readiness(partition)).as("one of the two remaining holders is silent")
+                                                                        .isEqualTo(Readiness.CATCHING_UP);
+
+        cluster.removeThroughListeners(silent, newcomer);
+        cluster.member(newcomer).antiEntropy().catchUpNow();
+
+        assertThat(cluster.member(newcomer).node().readiness(partition)).as("the silent holder left the ring")
+                                                                        .isEqualTo(Readiness.SERVING);
+        assertThat(cluster.holds(newcomer, gained.key())).isTrue();
+    }
+
+    /// The operator is told which node holds a catch-up back: the node names the silent holder, and only it, from the first
+    /// expired round until the partition serves.
+    @Test
+    void silentHolder_isNamed_fromTheFirstExpiredRound_untilItsRemoval() {
+        var clock = new ManualClock();
+        var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
+        var leaving = new NodeId("node-0");
+        var gained = cluster.keyGainedOnRemoval(leaving, "h2-named");
+        var newcomer = cluster.member(gained.newcomer());
+        var silent = cluster.replicasOf(gained.key()).stream().filter(id -> !id.equals(leaving)).findFirst().orElseThrow();
+
+        cluster.silence(silent);
+        cluster.removeThroughListeners(leaving, newcomer.id());
+
+        assertThat(newcomer.node().silentCatchUpSources()).as("the first round is still open: nothing is known yet").isEmpty();
+
+        clock.advanceMillis(60);
+        newcomer.antiEntropy().catchUpNow();
+
+        assertThat(newcomer.node().silentCatchUpSources()).containsExactly(silent);
+
+        cluster.removeThroughListeners(silent, newcomer.id());
+
+        assertThat(newcomer.node().silentCatchUpSources()).as("out of the ring: no longer waited for").isEmpty();
+    }
+
+    /// A holder that is leaving takes no new reads or writes, yet it is still in the ring and still has its data: here it is
+    /// the only one that has the acknowledged write. The catch-up asks it like any other source and its answer ends the wait.
+    /// Only the newcomer has acted on the removal, so no holder has pushed the key: the catch-up is its one way there.
+    @Test
+    void departingHolder_isAskedLikeAnySource_whileItStillAnswers() {
+        var cluster = Cluster.of(5);
+        var left = new NodeId("node-0");
+        var gained = cluster.keyGainedOnRemoval(left, "h2-departing");
+        var departing = cluster.replicasOf(gained.key()).stream().filter(id -> !id.equals(left)).findFirst().orElseThrow();
+        var partition = cluster.partitionOf(gained.key());
+
+        cluster.seedOnly(departing, gained.key());
+        cluster.depart(departing);
+        cluster.removeActedOnOnlyBy(left, gained.newcomer());
+
+        assertThat(cluster.member(gained.newcomer()).node().readiness(partition)).as("every source answered").isEqualTo(Readiness.SERVING);
+        assertThat(cluster.holds(gained.newcomer(), gained.key())).as("the write only the departing holder has").isTrue();
+    }
+
+    /// Once the leaving holder is closed to reads it refuses, and its refusal counts as silence: the one holder left may have
+    /// missed a write, so the newcomer waits until the leaving one is out of the ring.
+    @Test
+    void departingHolderClosedToReads_countsAsSilent_untilItsRemoval() {
+        var clock = new ManualClock();
+        var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
+        var left = new NodeId("node-0");
+        var gained = cluster.keyGainedOnRemoval(left, "h2-closed");
+        var newcomer = gained.newcomer();
+        var departing = cluster.replicasOf(gained.key()).stream().filter(id -> !id.equals(left)).findFirst().orElseThrow();
+        var partition = cluster.partitionOf(gained.key());
+
+        cluster.seedOnReplicas(gained.key());
+        cluster.depart(departing);
+        cluster.member(departing).node().closeToReadsAt(Time.nanos());
+        cluster.removeThroughListeners(left, newcomer);
+
+        for (int tick = 0; tick < 3; tick++) {
+            clock.advanceMillis(60);
+            cluster.member(newcomer).antiEntropy().catchUpNow();
+        }
+
+        assertThat(cluster.member(newcomer).node().readiness(partition)).as("one of the two remaining holders refuses")
+                                                                        .isEqualTo(Readiness.CATCHING_UP);
+        assertThat(cluster.member(newcomer).node().silentCatchUpSources()).as("a refusal is no usable answer").containsExactly(departing);
+
+        cluster.removeThroughListeners(departing, newcomer);
+        cluster.member(newcomer).antiEntropy().catchUpNow();
+
+        assertThat(cluster.member(newcomer).node().readiness(partition)).as("the refusing holder left the ring")
+                                                                        .isEqualTo(Readiness.SERVING);
+        assertThat(cluster.holds(newcomer, gained.key())).isTrue();
+    }
+
+    /// A refusal is no more than silence: when the serving answers in hand are enough without it, the timed-out round decides
+    /// instead of being abandoned on every tick for as long as the refusing node stays in the ring.
+    @Test
+    void sourceClosedToReads_doesNotBlockCatchUp_onceEnoughServingSourcesAnswered() {
+        var clock = new ManualClock();
+        var cluster = Cluster.of(5, timeSpan(50).millis(), clock);
+        var joiner = new NodeId("node-5");
+        var phantom = new NodeId("node-6");
+        var key = cluster.keyWithPhantomPastTheWalk(joiner, phantom, "h2-refused");
+
+        cluster.seedOnReplicas(key);
+        cluster.bootWithPhantoms(joiner, List.of(phantom));
+        cluster.member(cluster.displacedHolderOf(key)).node().closeToReadsAt(Time.nanos());
+        cluster.member(joiner).antiEntropy().catchUpNow();
+
+        assertThat(cluster.member(joiner).node().readiness(cluster.partitionOf(key))).as("control: the round waits like on a silent source")
                                                                                    .isEqualTo(Readiness.CATCHING_UP);
 
-        Thread.sleep(5);
+        clock.advanceMillis(60);
         cluster.member(joiner).antiEntropy().catchUpNow();
 
         assertThat(cluster.member(joiner).node().readiness(cluster.partitionOf(key))).isEqualTo(Readiness.SERVING);
-        assertThat(cluster.holds(joiner, key)).as("filled from the serving source that answered").isTrue();
+        assertThat(cluster.holds(joiner, key)).isTrue();
     }
 
     /// H2: when only silent nodes could be serving, the partition never completes on silence — it stays
@@ -338,9 +522,7 @@ class DHTCatchUpGateTest {
         cluster.seedOnReplicas(key);
         cluster.joinWithoutCatchUp(joiner);
 
-        var silent = cluster.replicasOf(key).stream().filter(id -> !id.equals(joiner)).findFirst().orElseThrow();
-
-        cluster.silence(silent);
+        cluster.silence(cluster.displacedHolderOf(key));
         cluster.member(joiner).antiEntropy().catchUpNow();
         clock.advanceMillis(60);
         cluster.holdPullAnswers();
@@ -366,9 +548,7 @@ class DHTCatchUpGateTest {
         cluster.seedOnReplicas(key);
         cluster.joinWithoutCatchUp(joiner);
 
-        var silent = cluster.replicasOf(key).stream().filter(id -> !id.equals(joiner)).findFirst().orElseThrow();
-
-        cluster.silence(silent);
+        cluster.silence(cluster.displacedHolderOf(key));
         cluster.member(joiner).antiEntropy().catchUpNow();
         clock.advanceMillis(60);
         cluster.holdPullAnswers();
@@ -393,9 +573,7 @@ class DHTCatchUpGateTest {
         cluster.seedOnReplicas(key);
         cluster.joinWithoutCatchUp(joiner);
 
-        var silent = cluster.replicasOf(key).stream().filter(id -> !id.equals(joiner)).findFirst().orElseThrow();
-
-        cluster.silence(silent);
+        cluster.silence(cluster.displacedHolderOf(key));
         cluster.member(joiner).antiEntropy().catchUpNow();
         clock.advanceMillis(60);
         cluster.holdPullAnswers();
@@ -632,6 +810,7 @@ class DHTCatchUpGateTest {
         private final Map<NodeId, Member> members = new LinkedHashMap<>();
         private final Set<NodeId> silenced = new HashSet<>();
         private final Set<NodeId> dead = new HashSet<>();
+        private final Set<NodeId> departing = new HashSet<>();
         private int catchUpTraffic;
         private TimeSpan roundTimeout = DHTAntiEntropy.CATCH_UP_ROUND_TIMEOUT;
         private java.util.function.LongSupplier clock = System::nanoTime;
@@ -715,6 +894,11 @@ class DHTCatchUpGateTest {
                 public Set<NodeId> livePeers() {
                     return Cluster.this.livePeers();
                 }
+
+                @Override
+                public Set<NodeId> runningPeers() {
+                    return Cluster.this.runningPeers();
+                }
             };
         }
 
@@ -774,6 +958,17 @@ class DHTCatchUpGateTest {
             members.values().forEach(member -> member.node().changeRing(ring -> ring.addNode(booter)));
             members.put(booter, member(booter, ids));
             members.get(booter).node().beginCatchUp();
+        }
+
+        /// Every ring drops `removed`, but only `observer` has acted on it, so nothing has been re-replicated yet.
+        void removeActedOnOnlyBy(NodeId removed, NodeId observer) {
+            members.remove(removed);
+            silenced.add(removed);
+            members.values()
+                   .stream()
+                   .filter(member -> !member.id().equals(observer))
+                   .forEach(member -> member.node().changeRing(ring -> ring.removeNode(removed)));
+            pruneOn(observer, removed);
         }
 
         /// `id` alone learns that `removed` left — the membership pruning a phantom from its ring.
@@ -846,15 +1041,37 @@ class DHTCatchUpGateTest {
             silenced.add(id);
         }
 
+        void unsilence(NodeId id) {
+            silenced.remove(id);
+        }
+
         /// Silenced, and reported dead by every node's liveness view.
         void kill(NodeId id) {
             silenced.add(id);
             dead.add(id);
         }
 
+        /// Leaving: out of every node's view for reads and writes, but still in the ring and answering.
+        void depart(NodeId id) {
+            departing.add(id);
+        }
+
         private Set<NodeId> livePeers() {
+            var live = runningPeers();
+
+            if (live.isEmpty() && !departing.isEmpty()) {
+                live = new HashSet<>(members.keySet());
+            }
+
+            live.removeAll(departing);
+
+            return live;
+        }
+
+        /// Every member not killed, the leaving ones included; no view at all until one is killed.
+        private Set<NodeId> runningPeers() {
             if (dead.isEmpty()) {
-                return Set.of();
+                return new HashSet<>();
             }
 
             var live = new HashSet<>(members.keySet());
@@ -876,6 +1093,11 @@ class DHTCatchUpGateTest {
             var any = members.values().iterator().next().node();
 
             return any.ring().nodesFor(key, CONFIG.effectiveReplicationFactor(any.ring().nodeCount()));
+        }
+
+        /// The holder a joiner pushed out of the replica set of `key`: the first node past it on the ring.
+        NodeId displacedHolderOf(byte[] key) {
+            return members.values().iterator().next().node().ring().nodesFor(key, 4).getLast();
         }
 
         Partition partitionOf(byte[] key) {
@@ -911,6 +1133,26 @@ class DHTCatchUpGateTest {
             }
 
             throw new AssertionError("no key gained by " + joiner.id());
+        }
+
+        /// A key `booter` becomes a replica of, with `phantom` past the first RF + 1 positions of its walk. A core that
+        /// left before the booter booted is never heard from, which keeps every walk of the booter one position longer than
+        /// the replica set: the displaced holder stays a source however many others have been heard from.
+        byte[] keyWithPhantomPastTheWalk(NodeId booter, NodeId phantom, String prefix) {
+            var after = ringWith(booter);
+
+            after.addNode(phantom);
+
+            for (int i = 0; i < 20_000; i++) {
+                var candidate = bytes(prefix + "-" + i);
+                var walk = after.nodesFor(candidate, 4);
+
+                if (walk.subList(0, 3).contains(booter) && !walk.contains(phantom)) {
+                    return candidate;
+                }
+            }
+
+            throw new AssertionError("no key gained by " + booter.id());
         }
 
         /// A key whose whole replica set, once the joiners are in the ring, is the joiners.

@@ -239,6 +239,7 @@ import org.pragmatica.aether.environment.PeerInfo;
 import org.pragmatica.hlc.HlcClock;
 import org.pragmatica.lang.utils.Causes;
 import org.pragmatica.lang.utils.SharedScheduler;
+import org.pragmatica.lang.utils.Time;
 import org.pragmatica.aether.node.assembly.DrainAssembly;
 import org.pragmatica.aether.node.assembly.DrainLedgerWriter;
 import org.pragmatica.aether.node.assembly.SwimAssembly;
@@ -2390,11 +2391,20 @@ public interface AetherNode extends ManageableNode {
                 // #1968: the coordinator's stop comes while the cluster-event layer can still carry the recovery of a backup-config-missing alert.
                 return NodeStopSequence.inOrder("Stop prologue",
                                                 List.of(reactors::markStopping,
+                                                        this::closeDhtReads,
                                                         periodicTasks::cancel,
                                                         bootstrapStop,
                                                         backupCoordinatorStop,
                                                         () -> startBackupFlush(backupFlushed)))
                                        .async();
+            }
+
+            /// #4457: from here on a DHT read of this node's store is refused, a peer's and its own. Peers count this node a member until
+            /// SWIM and the network stop, several steps later, and would go on taking its answers while its copies fall behind. A stop that
+            /// follows a drain finds the reads closed already; the earlier deadline stands.
+            @Contract
+            private void closeDhtReads() {
+                dhtNode.onPresent(dht -> dht.closeToReadsAt(Time.nanos()));
             }
 
             /// Know 3b01e624f1: a GRACEFUL stop flushes the KV backup first (bounded); the components' step waits for it. Know 6ee3dc3f0d: every
@@ -3327,6 +3337,7 @@ public interface AetherNode extends ManageableNode {
                                                                                              invocationHandler,
                                                                                              workerProjectionFreshRef,
                                                                                              departingSendersRef,
+                                                                                             drainCommandRegistry::drainTargets,
                                                                                              metricsCollector,
                                                                                              dhtRebalancer,
                                                                                              dhtTopologyListener,
@@ -3881,7 +3892,10 @@ public interface AetherNode extends ManageableNode {
         var workerAdmission = workerMetadataOut.workerAdmission();
         var communityHealthRuntime = workerMetadataOut.communityHealthRuntime();
         // End hierarchical health assembly. Missing reports affect placement, never membership death.
-        DrainAssembly.bindDrainReport(pongSignalFan, membershipFsm, drainReportTarget);
+        DrainAssembly.bindDrainReport(pongSignalFan,
+                                      membershipFsm,
+                                      drainCommandRegistry::commandAcknowledged,
+                                      drainReportTarget);
         metricsCollector.addPongListener(deploymentWiring.coreAnswer());
         var membershipJournalOut = MembershipAssembly.membershipJournal(new MembershipAssembly.MembershipJournalInputs(config,
                                                                                                                        delegateRouter,
@@ -3981,6 +3995,7 @@ public interface AetherNode extends ManageableNode {
                                                                                                                  dhtSettlement,
                                                                                                                  metricsCollector,
                                                                                                                  drainCommandRegistry,
+                                                                                                                 drainLedgerWriter,
                                                                                                                  pongSignalFan,
                                                                                                                  metricsScheduler,
                                                                                                                  leaderReconcilerRef,

@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTMessage.Readiness;
@@ -45,16 +46,26 @@ final class CatchUpState {
     /// exactly and are read off the current ring instead (see [DHTNode#previousHolders]).
     /// `generation` identifies this pending spell: a partition lost and regained is a NEW spell, and a round
     /// started for the old one must not complete it (#1777, v1820 r3).
-    private record Pending(Set<NodeId> previousHolders, int rounds, boolean sinceBoot, long generation) {
+    /// `silentSources` are the sources the last expired round had no usable answer from (#4457).
+    private record Pending(Set<NodeId> previousHolders,
+                           int rounds,
+                           boolean sinceBoot,
+                           long generation,
+                           Set<NodeId> silentSources) {
         Pending merge(Pending other) {
             return new Pending(union(previousHolders, other.previousHolders),
                                rounds,
                                sinceBoot || other.sinceBoot,
-                               generation);
+                               generation,
+                               silentSources);
         }
 
         Pending nextRound() {
-            return new Pending(previousHolders, rounds + 1, sinceBoot, generation);
+            return new Pending(previousHolders, rounds + 1, sinceBoot, generation, silentSources);
+        }
+
+        Pending withSilentSources(Set<NodeId> silent) {
+            return new Pending(previousHolders, rounds, sinceBoot, generation, silent);
         }
     }
 
@@ -72,7 +83,7 @@ final class CatchUpState {
     @Contract
     void markCatchingUp(Partition partition, Collection<NodeId> previousHolders) {
         pending.merge(partition.value(),
-                      new Pending(Set.copyOf(previousHolders), 0, false, generations.incrementAndGet()),
+                      new Pending(Set.copyOf(previousHolders), 0, false, generations.incrementAndGet(), Set.of()),
                       Pending::merge);
     }
 
@@ -81,21 +92,22 @@ final class CatchUpState {
     /// serves again only after a round that began now.
     @Contract
     void markCatchingUpAfresh(Partition partition, Collection<NodeId> previousHolders) {
-        var fresh = new Pending(Set.copyOf(previousHolders), 0, false, generations.incrementAndGet());
+        var fresh = new Pending(Set.copyOf(previousHolders), 0, false, generations.incrementAndGet(), Set.of());
 
         pending.merge(partition.value(),
                       fresh,
                       (existing, next) -> new Pending(union(existing.previousHolders, next.previousHolders),
                                                       existing.rounds,
                                                       existing.sinceBoot,
-                                                      next.generation));
+                                                      next.generation,
+                                                      existing.silentSources));
     }
 
     /// Mark `partition` catching up since boot: no previous holders are recorded, they are walked live.
     @Contract
     void markCatchingUpSinceBoot(Partition partition) {
         pending.merge(partition.value(),
-                      new Pending(Set.of(), 0, true, generations.incrementAndGet()),
+                      new Pending(Set.of(), 0, true, generations.incrementAndGet(), Set.of()),
                       Pending::merge);
     }
 
@@ -137,6 +149,21 @@ final class CatchUpState {
                                                       (_, entry) -> entry.nextRound()))
                      .map(Pending::rounds)
                      .or(0);
+    }
+
+    /// Record the sources an expired round of `partition` had no usable answer from, in place of those of the round before it.
+    @Contract
+    void noteSilentSources(Partition partition, Set<NodeId> silent) {
+        pending.computeIfPresent(partition.value(), (_, entry) -> entry.withSilentSources(silent));
+    }
+
+    /// The silent sources of every pending partition; a partition that serves again takes its own with it.
+    Set<NodeId> silentSources() {
+        return pending.values()
+                      .stream()
+                      .flatMap(entry -> entry.silentSources()
+                                             .stream())
+                      .collect(Collectors.toUnmodifiableSet());
     }
 
     /// Pending partitions that have started at least `rounds` catch-up rounds without completing.

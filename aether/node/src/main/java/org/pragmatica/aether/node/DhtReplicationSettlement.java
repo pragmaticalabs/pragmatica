@@ -246,11 +246,12 @@ public interface DhtReplicationSettlement {
 
     /// The operator event a committed transition of the change record calls for: entering the overdue condition, or
     /// leaving it — by settling, or by being superseded by a newer change. Derived from the committed old and new values,
-    /// so every node derives the same event and the cluster-events owner gate publishes it AT MOST ONCE (missed if the owner
+    /// so every node derives the same event, but for `unsettledReason`, which names what the publishing node sees, and the cluster-events owner gate publishes it AT MOST ONCE (missed if the owner
     /// cannot publish at that moment); the committed flag is
     /// the per-change dedupe, which survives a leader change.
     static Option<OperationalEvent> transition(Option<DhtReplicationChangeValue> before,
-                                               DhtReplicationChangeValue after) {
+                                               DhtReplicationChangeValue after,
+                                               String unsettledReason) {
         var wasOverdue = before.filter(DhtReplicationChangeValue::overdue);
 
         if (wasOverdue.isPresent()) {
@@ -271,8 +272,21 @@ public interface DhtReplicationSettlement {
                                                                                               after.confirmationFactor(),
                                                                                               after.stage().name(),
                                                                                               after.since(),
-                                                                                              UNSETTLED_REASON))
+                                                                                              unsettledReason))
                : Option.none();
+    }
+
+    /// Why a change is unsettled, for the operator: the catch-up sources `observer` has no usable answer from (#4457), or the
+    /// bare reason when it sees none.
+    static String unsettledReason(NodeId observer, Set<NodeId> silentSources) {
+        return silentSources.isEmpty()
+               ? UNSETTLED_REASON
+               : UNSETTLED_REASON
+                + "; " + observer.id()
+                + " has no catch-up answer from " + silentSources.stream()
+                                                                 .map(NodeId::id)
+                                                                 .sorted()
+                                                                 .toList();
     }
 
     private static OperationalEvent settledEvent(DhtReplicationChangeValue change, String reason) {
@@ -425,7 +439,10 @@ public interface DhtReplicationSettlement {
             @Contract
             public void onChangeCommitted(Option<DhtReplicationChangeValue> before, DhtReplicationChangeValue after) {
                 applyCommitted(inputs.dhtNode(), inputs.declared(), after);
-                transition(before, after).onPresent(inputs.events());
+                transition(before,
+                           after,
+                           unsettledReason(inputs.self(),
+                                           inputs.dhtNode().silentCatchUpSources())).onPresent(inputs.events());
                 report();
                 evaluate();
             }

@@ -5012,6 +5012,9 @@ A target that is already registered answers at once and starts no commit. This i
 `[mechanism: NodeLifecycleRoutes.enqueueOperatorDrain maps the outcome of DrainPort.request; verified against a scripted witness port: aether/node/src/test/java/org/pragmatica/aether/api/routes/NodeLifecycleRoutesFencedDrainTest.java and aether/node/src/test/java/org/pragmatica/aether/node/assembly/FencedDrainSinkTest.java; the status table: NodeLifecycleRoutesDrainRefusalTest.java]`
 `[unverified: a real leadership witness; no test runs one until the fenced port is wired]`
 
+**Queued drains run one at a time, and an operator's drain has no time limit (#4457).** Only the first drain in the queue is commanded; the others wait. A drain of a node that has stopped answering is not started until the node answers again or is declared gone, at most about 15 seconds with the default `split_timeout`. A drain the cluster started itself ends at the latest when its time is over, counted from its command (`auto_heal_provisioning_timeout`, never less than the time the node may still be draining). A drain an operator ordered has no such limit: until its node is dead, every later drain waits. If the node does not leave, stop its process; the drain ends when the cluster sees the node dead. If the cluster cannot see that, use [`POST /api/v1/nodes/drain-attest/{id}`](#post-apiv1nodesdrain-attestid).
+`[mechanism: TopologyDrains and ClusterTopologyManagerRecord.graceBound time the cluster's own drains; DrainAssembly.clearOperatorDrainOnDeath ends an operator's; verified for the cluster's own: DrainQueueUntimedHeadTest]`
+
 **Refusals when the drain was not queued.** Nothing was queued by any of these, so a retry is safe. The table is total: a cause it does not name answers 503.
 
 | Cause | Status | Operator action |

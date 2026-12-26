@@ -38,13 +38,20 @@ class DrainRegistrySingleWriterScanTest {
     private static final Pattern MUTATES_REGISTRY = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
                                                                    + "(?:requestDrain|clearDrain|release|clearEndedLife|clearPriorLives|project|projectExactly)\\b");
 
-    /// #4761: the time of a command is read, assumed and removed in one place, the rule that holds a deletion.
+    /// #4761: the time of a command is read and removed in one place, the rule that holds a deletion.
     private static final Pattern USES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*"
-                                                                        + "(?:commandedWithin|commandedUnseen|forgetOrder)\\b");
+                                                                        + "(?:commandedWithin|forgetOrder)\\b");
+
+    /// The time of a command this process did not see is assumed by the deletion rule (#4761) and by the ledger writer for an inherited head (#4457).
+    private static final Pattern ASSUMES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*commandedUnseen\\b");
+
+    /// #4457: the time of a command moves to the acknowledgement in one place, the binding of the DRAINING reports.
+    private static final Pattern MOVES_THE_COMMAND_TIME = Pattern.compile("\\b(?:registry|drainCommandRegistry)\\s*(?:\\.|::)\\s*commandAcknowledged\\b");
 
     private static final String REGISTRY_FILE = "DrainCommandRegistry.java";
     private static final String WRITER_FILE = "DrainLedgerWriter.java";
     private static final String DELETION_RULE_FILE = "TopologyAssembly.java";
+    private static final String REPORT_BINDING_FILE = "AetherNode.java";
 
     private static Path repoRoot() {
         var dir = Path.of("").toAbsolutePath();
@@ -95,9 +102,21 @@ class DrainRegistrySingleWriterScanTest {
     }
 
     @Test
-    void onlyTheDeletionRule_readsAssumesOrForgetsTheCommandTime() throws IOException {
+    void onlyTheDeletionRule_readsOrForgetsTheCommandTime() throws IOException {
         assertThat(callersInTheRepository(USES_THE_COMMAND_TIME)).as("main sources under aether/ and integrations/ that use the command time")
                   .containsExactly(DELETION_RULE_FILE);
+    }
+
+    @Test
+    void onlyTheDeletionRuleAndTheLedgerWriter_assumeTheCommandTime() throws IOException {
+        assertThat(callersInTheRepository(ASSUMES_THE_COMMAND_TIME)).as("main sources under aether/ and integrations/ that assume the command time")
+                  .containsExactly(WRITER_FILE, DELETION_RULE_FILE);
+    }
+
+    @Test
+    void onlyTheReportBinding_movesTheCommandTimeToTheAcknowledgement() throws IOException {
+        assertThat(callersInTheRepository(MOVES_THE_COMMAND_TIME)).as("main sources under aether/ and integrations/ that acknowledge a command")
+                  .containsExactly(REPORT_BINDING_FILE);
     }
 
     /// INV-P' (#3980 D1): the type itself offers one pin writer. A public method added to the registry fails here, so the next mutator is a
@@ -122,6 +141,8 @@ class DrainRegistrySingleWriterScanTest {
                                                     // #4761: the time of the command, no pin
                                                     "commandedWithin",
                                                     "commandedUnseen",
+                                                    // #4457: that time moves to the acknowledgement
+                                                    "commandAcknowledged",
                                                     "forgetOrder");
     }
 
@@ -150,7 +171,11 @@ class DrainRegistrySingleWriterScanTest {
         Files.writeString(main.resolve("PlantedTimeReader.java"),
                           "class PlantedTimeReader { boolean f() { return drainCommandRegistry.commandedWithin(n, b); } }");
         Files.writeString(main.resolve("PlantedUnseen.java"), "class PlantedUnseen { void f() { registry.commandedUnseen(n); } }");
-        assertThat(callers(scratch, USES_THE_COMMAND_TIME)).containsExactly("PlantedForget.java", "PlantedTimeReader.java", "PlantedUnseen.java");
+        Files.writeString(main.resolve("PlantedAcknowledged.java"),
+                          "class PlantedAcknowledged { Object f = drainCommandRegistry::commandAcknowledged; }");
+        assertThat(callers(scratch, MOVES_THE_COMMAND_TIME)).containsExactly("PlantedAcknowledged.java");
+        assertThat(callers(scratch, USES_THE_COMMAND_TIME)).containsExactly("PlantedForget.java", "PlantedTimeReader.java");
+        assertThat(callers(scratch, ASSUMES_THE_COMMAND_TIME)).containsExactly("PlantedUnseen.java");
         assertThat(callers(scratch, MUTATES_REGISTRY)).containsExactly("PlantedClear.java",
                                                      "PlantedEnded.java",
                                                      "PlantedPrior.java",

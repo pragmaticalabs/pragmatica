@@ -751,7 +751,6 @@ integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyO
 integrations/consensus/src/test/java/org/pragmatica/consensus/topology/TopologyObserverVoterQuorumTest.java|SLEEP|67579e27adcd
 integrations/db/postgres-async/src/test/java/org/pragmatica/postgres/PgConnectionTransactionHookOrderTest.java|SLEEP|d7de3ddd4e4f
 integrations/dht/src/test/java/org/pragmatica/dht/DHTAntiEntropySendOutcomeTest.java|SLEEP|885574cbf2ff
-integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpGateTest.java|SLEEP|4ffc88b736dd
 integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpGateTest.java|SLEEP|73e3a0db8659
 integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpGateTest.java|SLEEP|e284674517fa
 integrations/dht/src/test/java/org/pragmatica/dht/DHTCatchUpRegainTest.java|SLEEP|e284674517fa

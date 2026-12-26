@@ -583,7 +583,7 @@ class DrainDeadLifeReconcilerRedsTest {
     }
 
     private DrainLedgerWriter writerOf(Supplier<Option<LeaderValue>> authority) {
-        return new DrainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry, h.membership(), DrainLedgerWriter.Rederiving.rederiving(retryClock));
+        return new DrainLedgerWriter(h::ledger, authority, h.applier(), h.tokens, h.registry, h.membership(), DrainLedgerWriter.Rederiving.rederiving(retryClock), DrainLedgerWriter.noPinListener());
     }
 
     /// The writers made after this call retry on [#clock]: the test runs each tick, so an absence it asserts is decided by a tick it ran.

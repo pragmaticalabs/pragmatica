@@ -338,6 +338,11 @@ class ClusterConfigApplierTest {
         }
 
         @Override
+        public Set<NodeId> queuedDrainTargets() {
+            return Set.of();
+        }
+
+        @Override
         public Promise<Unit> drainNode(NodeId targetNodeId, DrainReason reason) {
             return Promise.success(unit());
         }

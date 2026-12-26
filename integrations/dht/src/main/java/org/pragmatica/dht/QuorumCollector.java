@@ -161,11 +161,7 @@ public final class QuorumCollector<T> {
     /// is chosen exactly as before.
     @Contract
     public void onSuccess(T value, String source) {
-        bestValue.accumulateAndGet(value, this::select);
-        if (isLiveValue(value)) {
-            valueSource.compareAndSet(null, source);
-        }
-
+        keep(value, source);
         var answered = successCount.incrementAndGet();
 
         if (answered >= quorum) {
@@ -175,13 +171,34 @@ public final class QuorumCollector<T> {
         settleIfAllReplied(answered, failureCount.get());
     }
 
+    /// Record an answer that does not count toward the quorum but whose value is still compared with the others: a replica
+    /// catching up may hold the newest entry, yet it is no evidence that nothing newer was acknowledged (#4457). The slot fails
+    /// with `cause`; the value is kept first, so a quorum completed by a later answer sees it.
+    @Contract
+    public void onUncounted(T value, String source, Cause cause) {
+        keep(value, source);
+        onFailure(cause);
+    }
+
+    /// The best answer recorded so far, counted or not; empty before the first one.
+    public Option<T> kept() {
+        return Option.option(bestValue.get());
+    }
+
+    private void keep(T value, String source) {
+        bestValue.accumulateAndGet(value, this::select);
+        if (isLiveValue(value)) {
+            valueSource.compareAndSet(null, source);
+        }
+    }
+
     /// Record a failed response. Fails promise when quorum becomes arithmetically impossible —
     /// i.e. once the remaining responses that could still succeed (`total - failures`) drop below
     /// the required `quorum`. Equivalent to `failures > total - quorum`. This is the
     /// failure-accrual fast-fail: with `total` live targets and `quorum` required, the
     /// `(quorum)`-th failure (when `total == quorum`) or earlier (when `total > quorum`) aborts
     /// immediately rather than letting the promise stall to the per-op timeout. A slot refused by a
-    /// replica still catching up ([DHTError.ReplicaCatchingUp]) makes that failure [DHTError.NotCaughtUp].
+    /// replica leaving or still catching up ([DHTError.ReplicaCatchingUp]) makes that failure [DHTError.NotCaughtUp].
     @Contract
     public void onFailure(Cause cause) {
         recordFailure(cause);
@@ -194,7 +211,8 @@ public final class QuorumCollector<T> {
     }
 
     private void recordFailure(Cause cause) {
-        if (cause instanceof DHTError.ReplicaCatchingUp) {
+        // this node's own slot, closed because it is leaving, answers no read either (#4457)
+        if (cause instanceof DHTError.ReplicaCatchingUp || cause instanceof DHTError.StorageClosedToReads) {
             refusals.incrementAndGet();
         }
 

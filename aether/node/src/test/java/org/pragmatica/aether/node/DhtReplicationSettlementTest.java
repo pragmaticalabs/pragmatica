@@ -4,6 +4,8 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -14,9 +16,14 @@ import org.pragmatica.aether.slice.kvstore.AetherValue.DhtReplicationChangeValue
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtReplicationReportValue;
 import org.pragmatica.aether.slice.kvstore.AetherValue.DhtReplicationStage;
 import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.DHTConfig;
+import org.pragmatica.dht.DHTNode;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.Promise;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /// #1777, CTO ruling R1b: the leader's decisions on a live DHT replication change — when a change is committed, when it
 /// advances, who it waits for, and which operator event a committed transition calls for.
@@ -213,17 +220,58 @@ class DhtReplicationSettlementTest {
     class Events {
         @Test
         void enteringOverdue_emitsUnsettled() {
-            var event = DhtReplicationSettlement.transition(Option.some(applying()), applying().withOverdue(true)).unwrap();
+            var event = DhtReplicationSettlement.transition(Option.some(applying()), applying().withOverdue(true), DhtReplicationSettlement.UNSETTLED_REASON).unwrap();
 
             assertThat(event).isInstanceOf(OperationalEvent.DhtReplicationUnsettled.class);
             assertThat(((OperationalEvent.DhtReplicationUnsettled) event).changeVersion()).isEqualTo(N);
+        }
+
+        /// #4457: the warning names the nodes the publishing node's catch-up waits for, so the operator knows where to look.
+        @Test
+        void committedOverdue_namesTheSilentCatchUpSources() {
+            assertThat(unsettledReasonSeenWith(Set.of(new NodeId("silent-b"), new NodeId("silent-a"))))
+                .isEqualTo(DhtReplicationSettlement.UNSETTLED_REASON + "; observer has no catch-up answer from [silent-a, silent-b]");
+        }
+
+        @Test
+        void committedOverdue_withNoSilentSource_keepsTheBareReason() {
+            assertThat(unsettledReasonSeenWith(Set.of())).isEqualTo(DhtReplicationSettlement.UNSETTLED_REASON);
+        }
+
+        /// The reason of the event a node emits when it applies the commit that marks the change overdue.
+        private static String unsettledReasonSeenWith(Set<NodeId> silentSources) {
+            var dhtNode = mock(DHTNode.class);
+            var events = new ArrayList<OperationalEvent>();
+
+            when(dhtNode.silentCatchUpSources()).thenReturn(silentSources);
+
+            var settlement = DhtReplicationSettlement.dhtReplicationSettlement(new DhtReplicationSettlement.Inputs(new NodeId("observer"),
+                                                                                                                   true,
+                                                                                                                   null,
+                                                                                                                   dhtNode,
+                                                                                                                   DHTConfig.FULL,
+                                                                                                                   () -> false,
+                                                                                                                   _ -> Promise.success(List.of()),
+                                                                                                                   () -> Set.of(),
+                                                                                                                   _ -> false,
+                                                                                                                   events::add,
+                                                                                                                   () -> NOW,
+                                                                                                                   () -> false,
+                                                                                                                   () -> true));
+
+            settlement.onChangeCommitted(Option.some(applying()), applying().withOverdue(true));
+
+            assertThat(events).hasSize(1);
+
+            return ((OperationalEvent.DhtReplicationUnsettled) events.getFirst()).reason();
         }
 
         @Test
         void settlingWhileOverdue_emitsSettled() {
             var overdue = applying().withStage(DhtReplicationStage.WRITERS_SWITCHED).withOverdue(true);
             var event = DhtReplicationSettlement.transition(Option.some(overdue),
-                                                            overdue.withStage(DhtReplicationStage.SETTLED).withOverdue(false))
+                                                            overdue.withStage(DhtReplicationStage.SETTLED).withOverdue(false),
+                                                            DhtReplicationSettlement.UNSETTLED_REASON)
                                                 .unwrap();
 
             assertThat(event).isInstanceOf(OperationalEvent.DhtReplicationSettled.class);
@@ -234,7 +282,7 @@ class DhtReplicationSettlementTest {
         void supersedingAnOverdueChange_emitsSettledForIt() {
             var overdue = applying().withOverdue(true);
             var next = new DhtReplicationChangeValue(N + 1, 3, 1, 2, 2, 3, DhtReplicationStage.APPLYING, NOW, false);
-            var event = (OperationalEvent.DhtReplicationSettled) DhtReplicationSettlement.transition(Option.some(overdue), next)
+            var event = (OperationalEvent.DhtReplicationSettled) DhtReplicationSettlement.transition(Option.some(overdue), next, DhtReplicationSettlement.UNSETTLED_REASON)
                                                                                           .unwrap();
 
             assertThat(event.changeVersion()).as("the overdue change left the condition").isEqualTo(N);
@@ -245,16 +293,19 @@ class DhtReplicationSettlementTest {
         void transitionsThatNeitherEnterNorLeave_emitNothing() {
             var overdue = applying().withOverdue(true);
 
-            assertThat(DhtReplicationSettlement.transition(Option.none(), applying())).as("a fresh change").matches(Option::isEmpty);
+            assertThat(DhtReplicationSettlement.transition(Option.none(), applying(), DhtReplicationSettlement.UNSETTLED_REASON)).as("a fresh change").matches(Option::isEmpty);
             assertThat(DhtReplicationSettlement.transition(Option.some(applying()),
-                                                           applying().withStage(DhtReplicationStage.WRITERS_SWITCHED)))
+                                                           applying().withStage(DhtReplicationStage.WRITERS_SWITCHED),
+                                                           DhtReplicationSettlement.UNSETTLED_REASON))
                 .as("a stage move while not overdue").matches(Option::isEmpty);
             assertThat(DhtReplicationSettlement.transition(Option.some(overdue),
-                                                           overdue.withStage(DhtReplicationStage.WRITERS_SWITCHED)))
+                                                           overdue.withStage(DhtReplicationStage.WRITERS_SWITCHED),
+                                                           DhtReplicationSettlement.UNSETTLED_REASON))
                 .as("still overdue: no second event").matches(Option::isEmpty);
             assertThat(DhtReplicationSettlement.transition(Option.some(applying()),
                                                            applying().withStage(DhtReplicationStage.WRITERS_SWITCHED)
-                                                                     .withStage(DhtReplicationStage.SETTLED)))
+                                                                     .withStage(DhtReplicationStage.SETTLED),
+                                                           DhtReplicationSettlement.UNSETTLED_REASON))
                 .as("settling without ever being overdue").matches(Option::isEmpty);
         }
     }

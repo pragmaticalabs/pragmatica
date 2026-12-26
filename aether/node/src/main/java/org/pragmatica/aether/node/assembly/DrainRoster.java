@@ -23,6 +23,7 @@ import org.pragmatica.aether.slice.kvstore.SliceRowSource;
 import org.pragmatica.cluster.state.kvstore.KVStore;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
+import org.pragmatica.lang.io.TimeSpan;
 
 
 /// The leader's reads an ACCEPT carries (#3413 P11a B5, G30): the disruption budget's inputs (the installed voters and the cores the
@@ -84,6 +85,13 @@ record DrainRoster(Supplier<Set<NodeId>> voters,
         return fsm.get()
                   .map(MembershipFsm::deadLives)
                   .or(Map.of());
+    }
+
+    /// The time a commanded node may still be draining ([MembershipFsm#drainWindow]); none before the state machine exists, when no drain is commanded.
+    TimeSpan drainWindow() {
+        return fsm.get()
+                  .map(MembershipFsm::drainWindow)
+                  .or(TimeSpan.timeSpan(0).nanos());
     }
 
     private TargetRole roleOfNonVoter(NodeId target) {

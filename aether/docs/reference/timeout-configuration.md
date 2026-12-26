@@ -136,7 +136,7 @@ cluster TOML under `[rollback] cooldown` (see the deploy guide).
 | TOML Key | Default | Description |
 |----------|---------|-------------|
 | `auto_heal_startup_cooldown` | `15s` | Delay before the leader's first formation check after activation (`ClusterTopologyManagerRecord.activateWithFormation`). Reaches the runtime via `Main.resolveAutoHeal` (#675). |
-| `auto_heal_provisioning_timeout` | `60s` | Window an auto-heal replacement is granted to boot and join; also the provisioning-circuit backoff once three consecutive provisions fail, the drain grace before the leader reaps a drained node, and the reap re-check interval (`ClusterTopologyManagerRecord`). Reaches the runtime via `Main.resolveAutoHeal` (#675). |
+| `auto_heal_provisioning_timeout` | `60s` | Window an auto-heal replacement is granted to boot and join; also the provisioning-circuit backoff once three consecutive provisions fail, the least time the leader gives a node it drains itself before it ends that drain and reaps the node, and the reap re-check interval (`ClusterTopologyManagerRecord`). That time counts from the drain command, not from the request, so a drain that waits behind others loses none of it, and it is never shorter than the time a commanded node may still be draining: 30 s plus `split_timeout`, 45 s by default (#4457). A smaller value therefore does not shorten a drain. Reaches the runtime via `Main.resolveAutoHeal` (#675). |
 | `auto_heal_swim_hints_ttl` | `15s` | How long a one-shot SWIM suspect keeps a node SUSPECTED in the quiesce health hint before the hint decays (`MembershipFsm`, #68); the membership state itself is unaffected. Reaches the runtime via `Main.resolveAutoHeal` (#675). |
 
 **`auto_heal_retry` was removed (#675).** It parsed into `TimeoutsConfig` and no code path read it;
@@ -320,7 +320,7 @@ If any transition exceeds its timeout, the slice transitions to FAILED. The `max
 | Timeout | Purpose |
 |---------|---------|
 | `auto_heal_startup_cooldown` (15s) | Formation-check delay after leader activation — see `[timeouts.scaling]` above (#675). |
-| `auto_heal_provisioning_timeout` (60s) | Replacement boot window, provisioning-circuit backoff, drain grace — see `[timeouts.scaling]` above (#675). |
+| `auto_heal_provisioning_timeout` (60s) | Replacement boot window, provisioning-circuit backoff, least time for a drain the leader started, counted from its command (never under 45 s by default) — see `[timeouts.scaling]` above (#675). |
 | `auto_heal_swim_hints_ttl` (15s) | SUSPECTED-hint decay in the quiesce gate — see `[timeouts.scaling]` above (#675). |
 
 ## Data Layer

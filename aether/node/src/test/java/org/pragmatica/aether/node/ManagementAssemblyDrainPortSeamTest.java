@@ -4,12 +4,15 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.node;
 
+import java.time.Duration;
+
 import org.junit.jupiter.api.Test;
 import org.pragmatica.aether.node.assembly.LedgerIssuerHarness;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.lang.Option;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 /// C6a-0 assembly pin (#3467, A1 and A2; C6-W0 #3413): the DRAIN channel the management server takes from the quorum-loss unit.
 /// The channel is a seam of its own (`DrainAssembly.drainPort`), pinned here on both halves. That the management server
@@ -21,7 +24,7 @@ class ManagementAssemblyDrainPortSeamTest {
 
     /// A1: a request goes through the FSM-aware sink, so the committed ledger AND the FSM both see it; a sink that only enqueued, or
     /// dropped the request, leaves the FSM member un-DEPARTING or the ledger empty. A request is the ledger's ACCEPT (#3413 P11a), and
-    /// the FSM is told only once it is committed.
+    /// the FSM is told, on another thread, once the drain is commanded; this one is alone in the queue, so that is at its ACCEPT.
     @Test
     void request_goesThroughTheFsmAwareSink_ledgerAndFsmBothSeeIt() {
         var h = new LedgerIssuerHarness();
@@ -32,7 +35,8 @@ class ManagementAssemblyDrainPortSeamTest {
 
         assertThat(answer.isSuccess()).as("instrument check: the ACCEPT committed: %s", answer).isTrue();
         assertThat(LedgerIssuerHarness.queueTargets(h.ledger())).as("the committed ledger holds the command").containsExactly(TARGET);
-        assertThat(h.fsm.memberStates()).as("the FSM saw DrainRequested").containsEntry(TARGET, "Departing");
+        await().atMost(Duration.ofSeconds(5))
+               .untilAsserted(() -> assertThat(h.fsm.memberStates()).as("the FSM saw DrainRequested").containsEntry(TARGET, "Departing"));
     }
 
     /// A2: the pending read is the committed ledger's open entries, read live (an entry committed after the port was built shows).

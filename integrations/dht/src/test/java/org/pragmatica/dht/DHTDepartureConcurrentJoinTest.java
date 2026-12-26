@@ -12,6 +12,7 @@ import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
 import org.pragmatica.lang.io.TimeSpan;
+import org.pragmatica.lang.utils.Time;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -42,7 +43,9 @@ import static org.pragmatica.dht.storage.MemoryStorageEngine.memoryStorageEngine
 /// under-replicated keys (one responsible replica lacks each, as run 7's joiners left them), two or three
 /// concurrent drainers, 120 random topologies. The pre-#1818 arm (no co-drain exclusion anywhere) is the
 /// positive control; its nodes also keep taking writes while they leave ([NeverClosedStorage]), or a co-drainer would refuse the copy
-/// and the push would go on to the next node (#3256). Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
+/// and the push would go on to the next node (#3256). A push goes to every replica left (#4457), so only a drain of more nodes than
+/// there are replicas can lose a key: the control and its exact-set counterpart drain one more. Those two only show that the harness
+/// sees a loss, so they run in every [#CONTROL_EVERY]th topology; the drain under test runs in all of them. Without the carried leaving set, the receivers-know-nothing arm loses 527 keys.
 class DHTDepartureConcurrentJoinTest {
     /// The departure window runs on this clock: a push that waits it out costs no real time.
     @RegisterExtension
@@ -51,16 +54,24 @@ class DHTDepartureConcurrentJoinTest {
     private static final DHTConfig CONFIG = new DHTConfig(3, 2, 2, DHTConfig.DEFAULT_TIMEOUT);
     private static final byte[] V0 = "v0".getBytes(StandardCharsets.UTF_8);
     private static final int KEYS = 400;
+    private static final int CONTROL_EVERY = 10;
+    /// A push which runs out of its window leaves keys undelivered for a reason this test is not about, so the drains
+    /// which must lose nothing get a window a loaded host does not exhaust. The control sends to departed nodes, never
+    /// gets their acks and waits its whole window out, so it keeps a short one. All resend as fast as in the short one:
+    /// a push here ends only after a resend round.
+    private static final TimeSpan DELIVERING_WINDOW = TimeSpan.timeSpan(2).seconds();
+    private static final TimeSpan CONTROL_WINDOW = TimeSpan.timeSpan(50).millis();
 
-    /// 480 topologies. A run past the deadline means a departure push never resolved
-    /// (a page or probe is awaited for ever), not a slow machine.
+    /// 480 topologies. The limit is for a departure push that never resolves (a page or probe awaited for ever); a heavily
+    /// loaded host can also reach it if the work per topology grows, so keep added drains to a sample.
     @Test
     @Timeout(300)
     void concurrentJoinAndDrain_receiverKnowsJoinersThePusherDoesNot() {
-        int lostWithJoins = 0, controlTotal = 0;
-        for (int joins = 0; joins <= 3; joins++) {
+        int controlTotal = 0;
+        // Most joiners first: that is where a loss shows, and a faulty push can wait its window out in topology after topology.
+        for (int joins = 3; joins >= 0; joins--) {
             var rnd = new Random(1820);
-            int trials = 0, lost = 0, control = 0;
+            int trials = 0, control = 0;
             for (int t = 0; t < 120; t++) {
                 int n = 5 + rnd.nextInt(5);
                 var names = new ArrayList<String>();
@@ -73,19 +84,27 @@ class DHTDepartureConcurrentJoinTest {
                 var joiners = new ArrayList<String>();
                 for (int j = 0; j < joins; j++) joiners.add("join-" + Integer.toString(rnd.nextInt(1 << 20), 36));
                 trials++;
-                lost += losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine);
-                control += losses(names, joiners, drainers, Set.of(), () -> neverClosed(memoryStorageEngine()));
+                assertThat(losses(names, joiners, drainers, drainers, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW))
+                    .as("joiners known to receivers but not to the pusher lose no key (joins=%d, topology %d)", joins, t)
+                    .isZero();
+
+                if (t % CONTROL_EVERY == 0) {
+                    var wide = Set.copyOf(shuffled.subList(0, CONFIG.effectiveReplicationFactor(n) + 1));
+
+                    assertThat(losses(names, joiners, wide, wide, MemoryStorageEngine::memoryStorageEngine, DELIVERING_WINDOW))
+                        .as("the control's drain with the exact set loses nothing (joins=%d, topology %d)", joins, t)
+                        .isZero();
+                    control += losses(names, joiners, wide, Set.of(), () -> neverClosed(memoryStorageEngine()), CONTROL_WINDOW);
+                }
             }
-            System.out.printf("joins=%d trials=%d lost=%d control(no co-drain exclusion)=%d%n", joins, trials, lost, control);
-            lostWithJoins += lost;
+            System.out.printf("joins=%d trials=%d control(no co-drain exclusion)=%d%n", joins, trials, control);
             controlTotal += control;
         }
         assertThat(controlTotal).as("positive control: the harness can see a loss").isPositive();
-        assertThat(lostWithJoins).as("joiners known to receivers but not to the pusher lose no key").isZero();
     }
 
     /// Joiners are known to every non-draining receiver and to themselves, but not to the drainers (pushers).
-    private static int losses(List<String> names, List<String> joinerNames, Set<NodeId> drainers, Set<NodeId> coDeparting, Supplier<StorageEngine> storage) {
+    private static int losses(List<String> names, List<String> joinerNames, Set<NodeId> drainers, Set<NodeId> coDeparting, Supplier<StorageEngine> storage, TimeSpan window) {
         var cluster = new Cluster(names, joinerNames, drainers, storage);
         var rf = CONFIG.effectiveReplicationFactor(names.size());
         var keys = new ArrayList<byte[]>();
@@ -102,15 +121,22 @@ class DHTDepartureConcurrentJoinTest {
         }
         cluster.departing.addAll(drainers);
         var pushes = drainers.stream()
-                             .map(d -> DeparturePushes.push(cluster.members.get(d).rebalancer(),
-                                                         TimeSpan.timeSpan(50).millis(),
-                                                         coDeparting,
-                                                         DeparturePushObserver.noop()))
+                             .map(d -> push(cluster.members.get(d).rebalancer(), coDeparting, window))
                              .toList();
         cluster.queueing = false;
         cluster.flush(drainers);
         pushes.forEach(Promise::await);
         return (int) keys.stream().filter(key -> !cluster.survivorHolds(key, drainers)).count();
+    }
+
+    private static Promise<DeparturePushReport> push(DHTRebalancer rebalancer, Set<NodeId> coDeparting, TimeSpan window) {
+        var tuning = DeparturePushes.tuningFor(CONTROL_WINDOW);
+        var deadline = Time.nanos() + window.nanos() + tuning.eventDeliveryWait().nanos();
+
+        return rebalancer.pushOnDeparture(DepartureWindow.departureWindow(deadline),
+                                          tuning,
+                                          () -> coDeparting,
+                                          DeparturePushObserver.noop());
     }
 
     private record Member(NodeId id, DHTNode node, DHTRebalancer rebalancer, DHTAntiEntropy antiEntropy) {}

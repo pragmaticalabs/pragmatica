@@ -68,9 +68,11 @@ class DrainSetReadersTripwireTest {
     /// names `drainTargets` no longer (2 became 0). `DeparturePushRun.drainTargets` is a
     /// different, private method of the DHT that shares the name; it is counted here so the pin names it. Since #3256 the deadline close
     /// picks the holders to probe from the acked holders outside the leaving set and no longer calls it (DeparturePushRun 6 became 5).
+    /// #4457: the leader's push check reads it, handed over once by `AetherNode`: a push is accepted from a node whose drain this leader commands.
     @Test
-    void drainTargets_isReadByTheSinkOnly() {
-        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("DeparturePushRun.java", 5),
+    void drainTargets_isReadByTheSinkAndThePushCheckOnly() {
+        assertThat(occurrences("drainTargets")).containsOnly(Map.entry("AetherNode.java", 1),
+                                                             Map.entry("DeparturePushRun.java", 5),
                                                              Map.entry("DrainCommandRegistry.java", 1),
                                                              Map.entry("FencedDrainSink.java", 9));
     }
@@ -81,7 +83,9 @@ class DrainSetReadersTripwireTest {
     /// record component, factory parameter, the `requesterOf` return type, the two `Requester` constants of G37's projection); the pin read 6 and
     /// was stale from G37 (f0a78a8e97) on: the count was 8 to G39, and G44 F4 took 2 (the projection now carries the entry, so `mirrorAs` and the
     /// stored-entry `requesterOf` no longer name the type); #3980 D1 INV-P put it back at 8: `projection` names it twice (the `Head` return type and its factory);
-    /// round 3b made it 9: the factory overload that takes the leader manager's leadership generation names the registry parameter once more.
+    /// round 3b made it 9: the factory overload that takes the leader manager's leadership generation names the registry parameter once more;
+    /// #4457 made it 10: building the pin moved out of `projection` into `pinOf`, whose return type names it. It reads nothing more of the registry: the
+    /// listener told of each pin gets the ledger's entry.
     /// #4715 and #4761 added `TopologyAssembly` (4): its one gate (`RegistryOrderedDrains`) reads the time of the command and holds every deletion
     /// while the drain may still run; the replacement wiring asks the gate and no longer the registry (5 became 4). The owner went from 4 to 5
     /// with the factory overload that takes the clock.
@@ -90,7 +94,7 @@ class DrainSetReadersTripwireTest {
         assertThat(occurrences("DrainCommandRegistry")).containsOnly(Map.entry("ClusterSyncAssembly.java", 3),
                                                                      Map.entry("DrainAssembly.java", 2),
                                                                      Map.entry("DrainCommandRegistry.java", 5),
-                                                                     Map.entry("DrainLedgerWriter.java", 9),
+                                                                     Map.entry("DrainLedgerWriter.java", 10),
                                                                      Map.entry("MembershipAssembly.java", 2),
                                                                      Map.entry("TopologyAssembly.java", 4));
     }

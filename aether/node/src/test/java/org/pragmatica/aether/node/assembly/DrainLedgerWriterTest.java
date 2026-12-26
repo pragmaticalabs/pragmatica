@@ -114,7 +114,7 @@ class DrainLedgerWriterTest {
                                          tokens,
                                          registry,
                                          membership(),
-                                         DrainLedgerWriter.Rederiving.rederiving(clock));
+                                         DrainLedgerWriter.Rederiving.rederiving(clock), DrainLedgerWriter.noPinListener());
         }
 
         @SuppressWarnings("unchecked")
@@ -929,7 +929,7 @@ class DrainLedgerWriterTest {
                                            fixture.tokens,
                                            fixture.registry,
                                            fixture.membership(),
-                                           DrainLedgerWriter.Rederiving.rederiving(clock));
+                                           DrainLedgerWriter.Rederiving.rederiving(clock), DrainLedgerWriter.noPinListener());
         var tenure = writer.beginTenure();
 
         writer.rederiveGone(tenure, () -> Map.of(A, 2L));

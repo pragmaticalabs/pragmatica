@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -81,11 +82,12 @@ import static org.pragmatica.lang.Option.option;
 /// The [DrainCommandRegistry] is a DERIVED mirror of the committed ledger (G24.2, G37), and this is its only writer, through ONE method:
 /// [#projectAll] (#3980 D1, INV-P'). After any registry write on this node the registry's drain pins are EXACTLY P(store, membership): the
 /// ledger HEAD's pin, requested under the requester its origin names and pinned at the head's own life L of target T, unless membership CURRENTLY
-/// holds T Dead at a life of at least L (read at projection time from the membership state machine; this writer keeps no memo of ended lives);
+/// holds T Dead at a life of at least L, or departing without an order (#4457; both read at projection time from the membership state machine; this
+/// writer keeps no memo of ended lives);
 /// otherwise no pin. No queued entry, earlier head, other requester or dead life is pinned. The producer is not the authority of process identity:
 /// the receiver is (the head's `processToken` against its own boot token). The store is read there and never taken from a transition or an answer. The registry is rewritten whole, so no
 /// path (a step here, a step on another target, an edge, an activation) can leave a pin another path wrote; the triggers are every answered
-/// step, both DEAD edges and the leader's activation. A write the process does not survive is re-derived by the next trigger. Readers of the registry
+/// step, both DEAD edges, a departing node's return to membership ([#projectAgain]) and the leader's activation. A write the process does not survive is re-derived by the next trigger. Readers of the registry
 /// (ping export, alerts, the DEAD-edge clear) move to the ledger in P10b, P10c and P11c; the registry is deleted by the last of them, and
 /// the two edge clears below go with it.
 public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
@@ -94,7 +96,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                 BootTokens tokens,
                                 DrainCommandRegistry registry,
                                 Supplier<Option<MembershipFsm>> membership,
-                                Rederiving rederiving) {
+                                Rederiving rederiving,
+                                AtomicReference<Consumer<Option<OpenDrain>>> pinListener) {
     /// The writer is the authority of the node's leadership term (its tenure, [Rederiving]): it binds that term to the registry it projects into, so
     /// the ping dispatch compares a published projection's term with the tenure CURRENT then (round 3, I3).
     public DrainLedgerWriter {
@@ -128,6 +131,8 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
         /// The (key, tenure) pairs whose refusal was already logged at WARN: a refusal that persists is retried every [#REDERIVE_DELAY] for the whole
         /// tenure, and its later ticks log at DEBUG.
         private final ConcurrentMap<DeadKey, Long> refused = new ConcurrentHashMap<>();
+        /// The attempts whose entry this node opened, with the tenure that opened it (#4457): no earlier leader can have commanded such a drain.
+        private final ConcurrentMap<AcceptId, Long> accepted = new ConcurrentHashMap<>();
         /// The clock of the retry: runs the task after the delay. The production clock is the shared scheduler; a test passes its own.
         private final BiConsumer<Runnable, TimeSpan> retryClock;
 
@@ -217,6 +222,16 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
             return holds(key, stamp) && !Long.valueOf(stamp).equals(refused.put(key, stamp));
         }
 
+        /// The tenure `stamp` opened the entry of `attempt`.
+        @Contract
+        private void accepted(long stamp, AcceptId attempt) {
+            accepted.put(attempt, stamp);
+        }
+
+        private boolean acceptedIn(long stamp, AcceptId attempt) {
+            return accepted.getOrDefault(attempt, NO_TENURE) == stamp;
+        }
+
         private void retryAfterDelay(Runnable task) {
             retryClock.accept(task, REDERIVE_DELAY);
         }
@@ -226,6 +241,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
             tenure.set(new Tenure(NO_TENURE, 0L));
             pending.clear();
             refused.clear();
+            accepted.clear();
         }
     }
 
@@ -301,7 +317,14 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                                       BootTokens tokens,
                                                       DrainCommandRegistry registry,
                                                       Supplier<Option<MembershipFsm>> membership) {
-        return new DrainLedgerWriter(ledger, authority, apply, tokens, registry, membership, Rederiving.rederiving());
+        return new DrainLedgerWriter(ledger,
+                                     authority,
+                                     apply,
+                                     tokens,
+                                     registry,
+                                     membership,
+                                     Rederiving.rederiving(),
+                                     noPinListener());
     }
 
     /// As above, with the node's leadership identity (`leaderManager::leadershipGeneration`): the term the pins are stamped with is the tenure only while
@@ -319,7 +342,47 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                      tokens,
                                      registry,
                                      membership,
-                                     Rederiving.rederiving(SharedScheduler::schedule, leadership));
+                                     Rederiving.rederiving(SharedScheduler::schedule, leadership),
+                                     noPinListener());
+    }
+
+    /// The holder of no listener ([#onPinned] sets one).
+    static AtomicReference<Consumer<Option<OpenDrain>>> noPinListener() {
+        return new AtomicReference<>(_ -> {});
+    }
+
+    /// `listener` is called after every projection of the registry with the entry it pinned, the one drain commanded now, or none (#4457). It may run
+    /// under a membership guard, so it takes no monitor.
+    @Contract
+    void onPinned(Consumer<Option<OpenDrain>> listener) {
+        pinListener.set(listener);
+    }
+
+    /// The leadership term the registry's projection is stamped with now; `0` outside a tenure.
+    long leadershipTerm() {
+        return rederiving.leadershipTerm();
+    }
+
+    /// Whether `term` is the term of the tenure this node holds now.
+    boolean inTenure(long term) {
+        return term != Rederiving.NO_TENURE && term == leadershipTerm();
+    }
+
+    /// Whether the committed ledger holds the entry the attempt `attempt` opened.
+    boolean holdsEntryOf(AcceptId attempt) {
+        return ledger.get()
+                     .map(DrainLedger::queue)
+                     .or(List.of())
+                     .stream()
+                     .anyMatch(entry -> entry.acceptId()
+                                             .equals(attempt));
+    }
+
+    /// Whether the committed ledger records that the life `life` of `target` ended.
+    boolean lifeEnded(NodeId target, long life) {
+        return ledger.get()
+                     .filter(held -> held.deadAt(target, life))
+                     .isPresent();
     }
 
     /// The targets with an open entry in the committed ledger: the drains commanded and not yet ended.
@@ -530,10 +593,29 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
                                   BooleanSupplier current) {
         return switch (transition) {
             case Transition.Unchanged _ -> decidedWithoutCommit(expected, step);
-            case Transition.Next next -> commitOf(expected, next, current).flatMap(verdict -> settle(verdict,
-                                                                                                     step,
-                                                                                                     again));
+            case Transition.Next next -> committed(expected, step, next, again, current);
         };
+    }
+
+    /// The opened entry is noted before [#settle] projects it, under the tenure read before the commit.
+    private Promise<Unit> committed(Option<DrainLedger> expected,
+                                    Input step,
+                                    Transition.Next next,
+                                    Supplier<Promise<Unit>> again,
+                                    BooleanSupplier current) {
+        var term = rederiving.leadershipTerm();
+
+        return commitOf(expected, next, current).map(verdict -> noted(verdict, expected, step, term))
+                       .flatMap(verdict -> settle(verdict, step, again));
+    }
+
+    /// An ACCEPT that found its entry open is not noted: an earlier leader may have commanded that drain.
+    private Verdict noted(Verdict verdict, Option<DrainLedger> expected, Input step, long term) {
+        if (verdict == Verdict.COMMITTED && step instanceof Input.Accept accept && openEntry(expected, accept.target()).isEmpty()) {
+            rederiving.accepted(term, accept.acceptId());
+        }
+
+        return verdict;
     }
 
     private Promise<Unit> settle(Verdict verdict, Input step, Supplier<Promise<Unit>> again) {
@@ -598,7 +680,7 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     }
 
     /// The ONE writer of the registry's drain pins (#3980 D1, INV-P'): makes the registry hold exactly [#projection], the pin of the stored ledger
-    /// HEAD unless membership holds its target Dead at that life or later, and none otherwise. The registry is the one source of the drain set the leader commands, so a QUEUED entry is
+    /// HEAD unless membership holds its target Dead at that life or later, or departing without an order ([#heldBack]), and none otherwise. The registry is the one source of the drain set the leader commands, so a QUEUED entry is
     /// pinned in no slot and a target is commanded only while it is the head. Nothing is patched incrementally: every pin the registry holds that
     /// is not the projection is dropped by the same write that makes it, so a leader change, an edge on another target or a re-opened head
     /// leaves no pin behind. The write is verified against a second computation of the projection and repeated while the store (or membership's
@@ -610,9 +692,12 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
     @Contract
     private void projectAll() {
         var term = rederiving.leadershipTerm();
-        var projected = projection();
+        var pinned = pinnedEntry();
+        var projected = pinned.map(DrainLedgerWriter::pinOf);
 
         registry.projectExactly(projected, term);
+        timeInheritedHead(term);
+        pinListener.get().accept(pinned);
         if (!projected.equals(projection()) || term != rederiving.leadershipTerm()) {
             projectAll();
         }
@@ -620,17 +705,48 @@ public record DrainLedgerWriter(Supplier<Option<DrainLedger>> ledger,
 
     /// P(store, membership): the pin of the head of the STORED ledger, requested under the requester its origin names and pinned at the ENTRY's
     /// life (G44 F4: the pin of the entry of life L is of life L whatever life the node is at now), none when there is no head or membership
-    /// currently holds its target Dead at a life of at least the entry's.
+    /// currently holds its target Dead at a life of at least the entry's, or departing without an order ([#heldBack]).
     private Option<DrainCommandRegistry.Head> projection() {
-        return headOf(ledger.get()).filter(head -> !heldDead(head.target(),
-                                                             head.incarnation()))
-                     .map(head -> DrainCommandRegistry.Head.head(head.target(),
-                                                                 requesterOf(head.origin()),
-                                                                 head.incarnation(),
-                                                                 head.processToken()));
+        return pinnedEntry().map(DrainLedgerWriter::pinOf);
     }
 
-    /// Whether membership, read now, holds `target` Dead at a life of at least `life`. The one membership input of the projection, and the only one:
+    private Option<OpenDrain> pinnedEntry() {
+        return headOf(ledger.get()).filter(head -> !heldDead(head.target(), head.incarnation()) && !heldBack(head.target()));
+    }
+
+    /// Whether membership, read now, holds `target` as departing without an order (#4457): it fell silent or left, and is off this node's DHT ring. A drain
+    /// commanded now would keep it off to the end of the drain, while the other nodes take it back at its next sign of life. So its entry is pinned only
+    /// when it is a member again ([#projectAgain]); a node declared dead ends its entry. An entry an earlier leader commanded is held back too.
+    boolean heldBack(NodeId target) {
+        return membership.get()
+                         .filter(fsm -> fsm.departsWithoutOrder(target))
+                         .isPresent();
+    }
+
+    /// Membership took a departing node back, or an order found its node departing: the head may be pinned now, or no longer.
+    @Contract
+    void projectAgain() {
+        projectAll();
+    }
+
+    /// The machine of a head that is not pinned (#4457). An entry this tenure did not accept may have been commanded by an earlier leader, and its node may
+    /// still hand over its data: the time of the unseen command starts at the first sight of the entry, so the machine is held for the drain window.
+    /// An entry accepted in this tenure has a time if this node commanded it, and else was commanded by nobody.
+    @Contract
+    private void timeInheritedHead(long term) {
+        headOf(ledger.get()).filter(head -> inTenure(term) && !rederiving.acceptedIn(term,
+                                                                                     head.acceptId()))
+              .onPresent(head -> registry.commandedUnseen(head.target()));
+    }
+
+    private static DrainCommandRegistry.Head pinOf(OpenDrain head) {
+        return DrainCommandRegistry.Head.head(head.target(),
+                                              requesterOf(head.origin()),
+                                              head.incarnation(),
+                                              head.processToken());
+    }
+
+    /// Whether membership, read now, holds `target` Dead at a life of at least `life`. One of the two membership inputs of the projection, the other is [#heldBack]:
     /// this writer is not the authority of process identity. A re-admitted node (Member at a later incarnation) is pinned whatever its history, because
     /// an incarnation is a SWIM refutation counter and no reading of it separates a refutation of the same process from a re-admission of a new boot;
     /// the entry's `processToken` does, and the receiver compares it with its own (`ClusterSyncCollector#headsView`). No membership state machine

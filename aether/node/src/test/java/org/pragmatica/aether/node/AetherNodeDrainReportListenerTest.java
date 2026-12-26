@@ -26,7 +26,7 @@ class AetherNodeDrainReportListenerTest {
         var reportedToEviction = new ArrayList<NodeId>();
         var fsm = MembershipFsm.membershipFsm();
 
-        DrainAssembly.drainReportListener(fsm, reportedToEviction::add).accept(draining);
+        DrainAssembly.drainReportListener(fsm, _ -> {}, reportedToEviction::add).accept(draining);
 
         assertThat(reportedToEviction).as("#688: the report must start the leader-side eviction through its target")
                                       .containsExactly(draining);

@@ -6,6 +6,7 @@ package org.pragmatica.aether.node.assembly;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -15,6 +16,7 @@ import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.invoke.InvocationHandler;
@@ -33,6 +35,7 @@ import org.pragmatica.dht.DHTRebalancer;
 import org.pragmatica.dht.DHTTopologyListener;
 import org.pragmatica.dht.DeparturePushReport;
 import org.pragmatica.lang.Promise;
+import org.pragmatica.lang.utils.Time;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -63,6 +66,28 @@ class DrainAssemblyPushSettledWiringTest {
 
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(holder.current()).isEqualTo(NodeReportedState.SETTLED));
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+    }
+
+    /// #4457: the production wiring gives the rebalancer its read deadline: the end of the grace window when the drain starts, and the
+    /// present time once the push has settled.
+    @Test
+    void drain_closesTheStoreToReads_atTheGraceDeadline_andOnceThePushSettles() {
+        var push = Promise.<DeparturePushReport>promise();
+        var exits = new AtomicInteger();
+        var rebalancer = Mockito.mock(DHTRebalancer.class);
+        var deadlines = ArgumentCaptor.forClass(Long.class);
+        var infrastructure = DrainAssembly.drainInfrastructure(inputs(NodeReportedStateHolder.nodeReportedStateHolder(() -> true), rebalancer, push, exits));
+
+        infrastructure.drainProcedure().initiate(DrainReason.COMMANDED);
+        Mockito.verify(rebalancer, Mockito.timeout(5000)).pushOnDeparture(any(), any(), any(), any());
+        Mockito.verify(rebalancer, Mockito.times(1)).closeToReadsAt(deadlines.capture());
+        assertThat(deadlines.getValue()).as("the grace deadline is ahead").isGreaterThan(Time.nanos());
+
+        push.succeed(DeparturePushReport.COMPLETE);
+
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(exits.get()).isEqualTo(1));
+        Mockito.verify(rebalancer, Mockito.atLeast(2)).closeToReadsAt(deadlines.capture());
+        assertThat(deadlines.getValue()).as("closed at once").isLessThanOrEqualTo(Time.nanos());
     }
 
     /// M-A: through the production wiring, a local halt reaches the exit and the `SETTLED` report without the DHT push ever starting:
@@ -101,6 +126,7 @@ class DrainAssemblyPushSettledWiringTest {
                                                       Mockito.mock(InvocationHandler.class),
                                                       new AtomicReference<BooleanSupplier>(() -> true),
                                                       new AtomicReference<Predicate<NodeId>>(_ -> false),
+                                                      Set::of,
                                                       Mockito.mock(ClusterSyncCollector.class),
                                                       rebalancer,
                                                       Mockito.mock(DHTTopologyListener.class),

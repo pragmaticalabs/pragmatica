@@ -325,7 +325,8 @@ public sealed interface TopologyAssembly {
         var orderedDrains = RegistryOrderedDrains.registryOrderedDrains(in.drainCommandRegistry(),
                                                                         in.metricsCollector()::reportedSettled,
                                                                         drainLedgerWriter::queuedTargets,
-                                                                        ctmLiveness::demonstrablyLive);
+                                                                        ctmLiveness::demonstrablyLive,
+                                                                        () -> drainWindow(membershipFsmRef));
 
         clusterTopologyManager.setOrderedDrains(orderedDrains);
         wireDrainSeams(clusterTopologyManager, drainLedgerWriter, ctmLiveness);
@@ -619,22 +620,23 @@ public sealed interface TopologyAssembly {
     record RegistryOrderedDrains(DrainCommandRegistry registry,
                                  Predicate<NodeId> settled,
                                  Supplier<Set<NodeId>> queued,
-                                 Predicate<NodeId> alive) implements ClusterTopologyManager.OrderedDrains {
-        private static final TimeSpan DRAIN_BOUND = TimeSpan.timeSpan(NodeReplacementWiring.DRAIN_BOUND_MS).millis();
-
+                                 Predicate<NodeId> alive,
+                                 Supplier<TimeSpan> drainWindow) implements ClusterTopologyManager.OrderedDrains {
         public static RegistryOrderedDrains registryOrderedDrains(DrainCommandRegistry registry,
                                                                   Predicate<NodeId> settled,
                                                                   Supplier<Set<NodeId>> queued,
-                                                                  Predicate<NodeId> alive) {
-            return new RegistryOrderedDrains(registry, settled, queued, alive);
+                                                                  Predicate<NodeId> alive,
+                                                                  Supplier<TimeSpan> drainWindow) {
+            return new RegistryOrderedDrains(registry, settled, queued, alive, drainWindow);
         }
 
-        /// A commanded drain may run for the drain bound, counted from the command. A drain still waiting in the queue has no
+        /// A commanded drain may run for the drain window, the same time the queue waits for it, counted from the node's acknowledgement once there is
+        /// one, else from the command. A drain still waiting in the queue has no
         /// command yet: it holds as long as its node is alive, and a node that dies in the queue is a crash. The queue is asked
         /// whatever old time an earlier drain of the id left; a commanded drain is no longer waiting, even while its entry is open.
         @Override
         public boolean mayStillRun(NodeId node) {
-            return ! settled.test(node) && (registry.commandedWithin(node, DRAIN_BOUND) || waitsAlive(node));
+            return ! settled.test(node) && (registry.commandedWithin(node, drainWindow.get()) || waitsAlive(node));
         }
 
         private boolean waitsAlive(NodeId node) {
@@ -825,12 +827,19 @@ public sealed interface TopologyAssembly {
         }
     }
 
-    /// The FSM half of the cluster topology manager's synchronous drain sink (#3754): the leader's drain command is routed through
+    /// The FSM half of the leader's drain (#3754): the drain command, whatever its origin, is routed through
     /// the authoritative `MembershipFsm` as a `DrainRequested` event, so the target moves to DEPARTING instead of the drain bypassing
     /// the FSM. The holder is deref'd lazily: the sink is wired before the FSM exists, and before it the registry add alone applies
-    /// (boot window only). `DrainSink.synchronous` calls it after the gate returned, never under the manager's monitor.
+    /// (boot window only). [TopologyDrains] calls it when the drain is commanded (#4457), on the shared scheduler, never under the manager's monitor.
     static Consumer<NodeId> fsmDrainRequested(AtomicReference<MembershipFsm> membershipFsmRef) {
         return target -> Option.option(membershipFsmRef.get()).onPresent(fsm -> fsm.onDrainRequested(target));
+    }
+
+    /// The queue's own window ([MembershipFsm#drainWindow]); its least value before the state machine exists.
+    static TimeSpan drainWindow(AtomicReference<MembershipFsm> membershipFsmRef) {
+        return Option.option(membershipFsmRef.get())
+                     .map(MembershipFsm::drainWindow)
+                     .or(MembershipFsm.MIN_DRAIN_WINDOW);
     }
 
     static Set<NodeId> bootstrapIdentities(Set<NodeId> configuredCores, Set<NodeId> voterHistory) {

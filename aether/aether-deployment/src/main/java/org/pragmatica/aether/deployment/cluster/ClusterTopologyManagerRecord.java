@@ -49,6 +49,7 @@ import org.pragmatica.aether.deployment.cluster.ClusterTopologyManager.DrainAtte
 import org.pragmatica.aether.deployment.cluster.DrainDecision.Join;
 import org.pragmatica.aether.deployment.cluster.DrainDecision.Open;
 import org.pragmatica.aether.deployment.cluster.DrainDecision.Refused;
+import org.pragmatica.aether.deployment.cluster.DrainQueue.WaitEnd;
 import org.pragmatica.aether.environment.ClusterSecretSource;
 import org.pragmatica.aether.environment.ClusterName;
 import org.pragmatica.aether.environment.AutoHealConfig;
@@ -2913,7 +2914,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     /// Enqueues `targetNodeId` into the leader's `DrainCommandRegistry` (through `drainSink`) so
     /// the leader's outbound cluster-sync ping carries the target in its global `drainNodes` set,
     /// which self-drains (finishes in-flight requests) via its `DrainProcedure`. A grace-terminate
-    /// backstop is scheduled after `autoHealConfig.provisioningTimeout()`: it calls
+    /// backstop is scheduled when the drain is commanded, for [#graceBound]: it calls
     /// `lifecycleManager.terminateNode(target)` to reap the container (prevents Docker
     /// restart-loop / cloud lingering when the target never self-exits) — for a surplus-trim `reason`
     /// only when [#graceReapVerdict] still allows it (#1050) — AND clears the target from the registry
@@ -2949,6 +2950,12 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     @Override
     public Option<Cause> drainRefusal(NodeId targetNodeId, DrainReason reason) {
         return drainRefusalIn(tenure.current(), targetNodeId, reason);
+    }
+
+    @Override
+    public Set<NodeId> queuedDrainTargets() {
+        return drainSink.queue()
+                        .targets();
     }
 
     /// [#drainRefusal] on the tenure `e` its decision captured: `e == 0` is the manager not being active.
@@ -3071,7 +3078,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     /// The entry of `targetNodeId` if it still belongs to the attempt `seq`. Identity is `seq`, never record equality; callers
-    /// hold the monitor, so the check and the act are one step.
+    /// hold the monitor, so the check and the act are one step. The one lock-free caller is [#scheduleGraceTerminate], whose timer checks again.
     private Option<DrainAttempt> ownedAttempt(NodeId targetNodeId, long seq) {
         return Option.option(pendingDrains.get(targetNodeId)).filter(entry -> entry.seq() == seq);
     }
@@ -3098,8 +3105,8 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
         };
     }
 
-    /// The gate's accept row (rule M): under the monitor the registry add runs, and then the kind **of the entry** decides: DRAIN
-    /// arms the grace timer with the entry's reason, EVICTION removes the entry. A cancelled or deactivated attempt finds no entry
+    /// The gate's accept row (rule M): under the monitor the registry add runs, and the kind **of the entry** decides: DRAIN waits for
+    /// its command, which arms the grace timer (#4457), EVICTION removes the entry. A cancelled or deactivated attempt finds no entry
     /// and answers `false`, so no write happens.
     private synchronized boolean acceptDrain(NodeId targetNodeId, long seq, Runnable write) {
         return ownedAttempt(targetNodeId, seq).map(entry -> recordAccepted(entry, targetNodeId, write))
@@ -3107,18 +3114,49 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
     }
 
     private Unit recordAccepted(DrainAttempt entry, NodeId targetNodeId, Runnable write) {
-        write.run();
-        armOrRelease(entry, targetNodeId);
+        switch (entry.kind()) {
+            case DRAIN -> awaitAndWrite(entry, targetNodeId, write);
+            case EVICTION -> writeAndEnd(entry, targetNodeId, write);
+        }
 
         return unit();
     }
 
     @Contract
-    private void armOrRelease(DrainAttempt entry, NodeId targetNodeId) {
-        switch (entry.kind()) {
-            case DRAIN -> scheduleGraceTerminate(targetNodeId, entry.seq());
-            case EVICTION -> endAttempt(targetNodeId, entry);
+    private void awaitAndWrite(DrainAttempt entry, NodeId targetNodeId, Runnable write) {
+        awaitCommand(targetNodeId, entry);
+        write.run();
+    }
+
+    @Contract
+    private void writeAndEnd(DrainAttempt entry, NodeId targetNodeId, Runnable write) {
+        write.run();
+        endAttempt(targetNodeId, entry);
+    }
+
+    /// #4457: the grace of a drain counts from its command, never from its request: one departure runs at a time, so an accepted drain may wait
+    /// behind others. Registered before the write, so no end of the wait is missed. Called under the monitor.
+    @Contract
+    private void awaitCommand(NodeId targetNodeId, DrainAttempt entry) {
+        drainSink.queue().awaitCommand(targetNodeId, entry.acceptId(), end -> waitEnded(targetNodeId, entry.seq(), end));
+    }
+
+    /// The wait of the attempt `seq` is over. Called under a membership guard at times, so it takes no monitor: the two ends that act on the entry run on
+    /// the scheduler. A node that died before its command has nothing to be waited for: its attempt ends by the act of the expiry, at once, because no
+    /// timer will reap its machine. A cancelled drain only leaves the map, so a later drain of the node opens an attempt of its own.
+    @Contract
+    private void waitEnded(NodeId targetNodeId, long seq, WaitEnd end) {
+        switch (end) {
+            case COMMANDED -> scheduleGraceTerminate(targetNodeId, seq);
+            case TARGET_GONE -> offThread(() -> graceTerminate(targetNodeId, seq));
+            case WITHDRAWN -> offThread(() -> untrack(targetNodeId, seq));
         }
+    }
+
+    @Contract
+    private static void offThread(Runnable act) {
+        SharedScheduler.schedule(act,
+                                 TimeSpan.timeSpan(0).nanos());
     }
 
     @Override
@@ -3728,10 +3766,23 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
     /// Backstop reaper: after the grace period, decide the reap (for a surplus trim, through
     /// [#graceReapVerdict]) and clear the DRAIN command. Idempotent — `terminateNode` treats an instance
-    /// that is already gone as done, and `drainCommandClear` no-ops on an absent target.
+    /// that is already gone as done, and `drainCommandClear` no-ops on an absent target. Called at the drain's command (#4457). An attempt
+    /// that was cancelled, or whose tenure ended, while it waited starts no timer.
     @Contract
     private void scheduleGraceTerminate(NodeId targetNodeId, long seq) {
-        SharedScheduler.schedule(() -> graceTerminate(targetNodeId, seq), autoHealConfig.provisioningTimeout());
+        ownedAttempt(targetNodeId, seq).onPresent(_ -> SharedScheduler.schedule(() -> graceTerminate(targetNodeId, seq),
+                                                                                graceBound()));
+    }
+
+    /// The one place the grace of a commanded drain is computed (#4457). The expiry ends the entry, which commands the next queued drain, so it must not
+    /// come while the commanded node may still be draining: never less than [DrainQueue#drainWindow], however short the provisioning timeout is.
+    private TimeSpan graceBound() {
+        var provisioning = autoHealConfig.provisioningTimeout();
+        var window = drainSink.queue().drainWindow();
+
+        return window.nanos() > provisioning.nanos()
+               ? window
+               : provisioning;
     }
 
     /// Grace expiry. A non-surplus drain (`JOIN_GRACE_REAP`, `OPERATOR_COMMAND`) reaps as issued and never
@@ -6193,7 +6244,7 @@ record ClusterTopologyManagerRecord(TopologyObserver observer,
 
         pendingDrains.put(entry.target(), attempt);
         drainSink.adopt(entry);
-        scheduleGraceTerminate(entry.target(), attempt.seq());
+        awaitCommand(entry.target(), attempt);
     }
 
     @Contract

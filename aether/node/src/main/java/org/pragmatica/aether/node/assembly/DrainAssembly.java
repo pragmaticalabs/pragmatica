@@ -84,6 +84,7 @@ public sealed interface DrainAssembly {
                                 InvocationHandler invocationHandler,
                                 AtomicReference<BooleanSupplier> workerProjectionFreshRef,
                                 AtomicReference<Predicate<NodeId>> departingSendersRef,
+                                Supplier<Set<NodeId>> pinnedDrains,
                                 ClusterSyncCollector metricsCollector,
                                 DHTRebalancer dhtRebalancer,
                                 DHTTopologyListener dhtTopologyListener,
@@ -182,7 +183,9 @@ public sealed interface DrainAssembly {
         var departurePushObserverRef = new AtomicReference<Function<String, DeparturePushObserver>>(_ -> DeparturePushObserver.noop());
         var movementDrain = new AtomicReference<Option<CommunityDrainCoordinator>>(Option.none());
 
-        departingSendersRef.set(DhtDeparturePush.departingSenders(metricsCollector, dhtTopologyListener));
+        departingSendersRef.set(DhtDeparturePush.departingSenders(metricsCollector,
+                                                                  dhtTopologyListener,
+                                                                  in.pinnedDrains()));
         var dhtDeparturePush = DhtDeparturePush.dhtDeparturePush(dhtRebalancer,
                                                                  metricsCollector,
                                                                  config.self(),
@@ -206,7 +209,8 @@ public sealed interface DrainAssembly {
                                                            jvmExit,
                                                            () -> HoldAnswerSource.notHeld().holdAnswer(DrainEpisode.drainEpisode(config.self(),
                                                                                                                                  0)),
-                                                           _ -> nodeReportedStateHolder.onPushSettled());
+                                                           _ -> nodeReportedStateHolder.onPushSettled(),
+                                                           dhtRebalancer::closeToReadsAt);
         var communityDrain = CommunityDrainCoordinator.communityDrainCoordinator(config.self(),
                                                                                  () -> kvStore.getTyped(LeaderKey.INSTANCE,
                                                                                                         LeaderValue.class)
@@ -230,12 +234,13 @@ public sealed interface DrainAssembly {
     /// DRAINING reports from the pong fan reach the membership FSM and the cluster deployment manager.
     static Unit bindDrainReport(ClusterSyncPongSignalFan pongSignalFan,
                                 MembershipFsm membershipFsm,
+                                Consumer<NodeId> acknowledged,
                                 Consumer<NodeId> drainReportTarget) {
         // #1054: every DRAINING pong the leader records is a drain acknowledgement, latched by the FSM for the
         // member's drain episode. It is latched as the pong lands because the readiness sweep forgets a halted
         // drainee within three pings, long before the DEPARTING timeout. An acknowledged drain terminalizes at
         // expiry; an undelivered DRAIN to a live target is withdrawn to MEMBER instead of reaped.
-        pongSignalFan.onDrainingReported(drainReportListener(membershipFsm, drainReportTarget));
+        pongSignalFan.onDrainingReported(drainReportListener(membershipFsm, acknowledged, drainReportTarget));
 
         return Unit.unit();
     }
@@ -314,7 +319,6 @@ public sealed interface DrainAssembly {
         return new QuorumLossDrain(quorumLossChain,
                                    coreAbsenceDetector,
                                    drainPort(drainLedgerWriter,
-                                             membershipFsm,
                                              DrainRoster.drainRoster(() -> installedVoterIds(clusterNode),
                                                                      () -> Option.some(membershipFsm),
                                                                      in.kvStore(),
@@ -335,23 +339,21 @@ public sealed interface DrainAssembly {
     }
 
     /// The leader's DRAIN channel for the management server (C6-W0, moved from the management unit): a request is the ledger's ACCEPT
-    /// through the [DrainSink] (the FSM is told once it is committed), and the pending read is the committed ledger's open entries. A
+    /// through the [DrainSink], and the pending read is the committed ledger's open entries. A
     /// seam of its own so a test can pin both halves without building the quorum-loss inputs.
-    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer,
-                                                   MembershipFsm membershipFsm,
-                                                   DrainRoster roster) {
+    static NodeLifecycleRoutes.DrainPort drainPort(DrainLedgerWriter writer, DrainRoster roster) {
         var sink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
                                                                                roster,
                                                                                target,
                                                                                attempt,
                                                                                roster::floorFor),
-                                           membershipFsm::onDrainRequested);
+                                           _ -> {});
         var forcedSink = DrainSink.acknowledging((target, attempt) -> operatorAccept(writer,
                                                                                      roster,
                                                                                      target,
                                                                                      attempt,
                                                                                      _ -> Floor.none()),
-                                                 membershipFsm::onDrainRequested);
+                                                 _ -> {});
 
         return NodeLifecycleRoutes.DrainPort.registry(target -> sink.request(target, DrainGate.always()),
                                                       target -> forcedSink.request(target, DrainGate.always()),
@@ -505,11 +507,26 @@ public sealed interface DrainAssembly {
     /// The `MembershipDecision.NodeDraining` arm is never emitted (membership-v2 finale), so this listener
     /// is the ONLY production entry to `startDrainEviction`. Package-private so the composition is pinned
     /// without booting a node.
-    static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm, Consumer<NodeId> eviction) {
-        return drainingNode -> {
-            membershipFsm.onDrainAcknowledged(drainingNode);
-            eviction.accept(drainingNode);
-        };
+    ///
+    /// `acknowledged` hears only of a report membership took as the acknowledgement of an ordered drain (#4457). The order reaches membership after the
+    /// command is recorded, so a report between the two would start the wait for the machine before the queue's.
+    static Consumer<NodeId> drainReportListener(MembershipFsm membershipFsm,
+                                                Consumer<NodeId> acknowledged,
+                                                Consumer<NodeId> eviction) {
+        return drainingNode -> drainReported(membershipFsm, acknowledged, eviction, drainingNode);
+    }
+
+    @Contract
+    private static void drainReported(MembershipFsm membershipFsm,
+                                      Consumer<NodeId> acknowledged,
+                                      Consumer<NodeId> eviction,
+                                      NodeId drainingNode) {
+        membershipFsm.onDrainAcknowledged(drainingNode);
+        if (membershipFsm.holdsAcknowledgedDrain(drainingNode)) {
+            acknowledged.accept(drainingNode);
+        }
+
+        eviction.accept(drainingNode);
     }
 
     record unused() implements DrainAssembly {}

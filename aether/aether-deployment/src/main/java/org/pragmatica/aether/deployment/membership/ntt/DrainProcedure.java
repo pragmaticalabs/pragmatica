@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
 import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
@@ -70,7 +71,8 @@ import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 ///     halt regardless.
 public final class DrainProcedure {
     private static final Logger log = LoggerFactory.getLogger(DrainProcedure.class);
-    /// The longest a production drain runs before it forces the exit.
+    /// The longest a production drain runs before it forces the exit: the drain grace of every factory that takes none, the production
+    /// one included. Public because the leader's DEPARTING timeout of an acknowledged drain must outlast it (`MembershipFsm`).
     public static final TimeSpan DEFAULT_DRAIN_TIMEOUT = timeSpan(30).seconds();
     /// One instance, because [#coreAbsenceEndNanos] is compared and set by reference.
     private static final Option<Long> NO_CORE_ABSENCE = Option.none();
@@ -80,6 +82,10 @@ public final class DrainProcedure {
     /// The push-settled emitter of the factories that carry no node-reported-state holder: they exist for tests and hosts with no
     /// holder to latch. Production builds through the hold-aware factory, where the emitter is a required argument.
     private static final Consumer<DepartureOutcome> NO_PUSH_SETTLED = _ -> {};
+
+    /// The read deadline of the factories whose hosts have no store to close. Production builds through the hold-aware factory, where
+    /// the deadline sink is a required argument.
+    private static final LongConsumer NO_READ_DEADLINE = _ -> {};
 
     /// How long before the grace deadline the departure legs must resolve (#2034): time to log the outcome and reach the
     /// quiesced-fork exit before the grace fork forces it. [taste, marked: settle by forge drain timings]
@@ -109,6 +115,12 @@ public final class DrainProcedure {
     /// node's `SETTLED` report (#3413 P6) is set here, and from no other path. Takes the outcome so a consumer of the settle cannot
     /// receive it without the at-risk fact (#3980 D2). Total by contract (a holder latch).
     private final Consumer<DepartureOutcome> pushSettledEmitter;
+    /// Closes this node's DHT store to reads from the given [Time#nanos] on (#4457); an earlier deadline wins. Given the end of
+    /// the grace window when the drain starts, and the core-absence end when a core absence sets one, so a node paused past the earlier
+    /// of the two answers no read even before [#onGraceExpired] runs. Given the present time at the end of the push, before
+    /// [#pushSettledEmitter] reports it, and at the exit, before the SWIM leave and the halt. So no peer learns from this node that it
+    /// is gone while it still answers reads. Total by contract (it sets a deadline).
+    private final LongConsumer storageReadDeadline;
     private final AtomicReference<DrainState> state = new AtomicReference<>(DrainState.INACTIVE);
     /// Why this node is draining, set by the single winning [#initiate] BEFORE anything the drain triggers
     /// (the drainee's consensus going passive happens synchronously inside it). Null until initiated.
@@ -145,7 +157,8 @@ public final class DrainProcedure {
                            Runnable jvmExit,
                            TimeSpan drainTimeout,
                            Supplier<HoldAnswer> holdAnswer,
-                           Consumer<DepartureOutcome> pushSettledEmitter) {
+                           Consumer<DepartureOutcome> pushSettledEmitter,
+                           LongConsumer storageReadDeadline) {
         this.tracker = tracker;
         this.swimLeaveEmitter = swimLeaveEmitter;
         this.drainInitiatedEmitter = drainInitiatedEmitter;
@@ -154,6 +167,7 @@ public final class DrainProcedure {
         this.drainTimeout = drainTimeout;
         this.holdAnswer = holdAnswer;
         this.pushSettledEmitter = pushSettledEmitter;
+        this.storageReadDeadline = storageReadDeadline;
     }
 
     /// Canonical factory. Production wiring passes
@@ -172,7 +186,8 @@ public final class DrainProcedure {
                                   jvmExit,
                                   drainTimeout,
                                   NOT_HELD,
-                                  NO_PUSH_SETTLED);
+                                  NO_PUSH_SETTLED,
+                                  NO_READ_DEADLINE);
     }
 
     /// Factory variant that additionally takes a best-effort `drainInitiatedEmitter`, invoked once
@@ -191,7 +206,8 @@ public final class DrainProcedure {
                                   jvmExit,
                                   DEFAULT_DRAIN_TIMEOUT,
                                   NOT_HELD,
-                                  NO_PUSH_SETTLED);
+                                  NO_PUSH_SETTLED,
+                                  NO_READ_DEADLINE);
     }
 
     /// Production factory (issue #427) that additionally takes a bounded, best-effort
@@ -229,7 +245,8 @@ public final class DrainProcedure {
                                   jvmExit,
                                   drainTimeout,
                                   NOT_HELD,
-                                  NO_PUSH_SETTLED);
+                                  NO_PUSH_SETTLED,
+                                  NO_READ_DEADLINE);
     }
 
     /// The #2034 production factory: the departure push receives the [DrainWindow] (absolute deadline, drain start, halt flag)
@@ -262,19 +279,22 @@ public final class DrainProcedure {
                                   jvmExit,
                                   drainTimeout,
                                   NOT_HELD,
-                                  NO_PUSH_SETTLED);
+                                  NO_PUSH_SETTLED,
+                                  NO_READ_DEADLINE);
     }
 
     /// The hold-aware factory (D1 C3): as the #2034 factory with the default drain grace window, plus the [HoldAnswer] source
     /// consulted at the quiesced exit, and the `pushSettledEmitter` run when the departure push settles (required: the node's
-    /// `SETTLED` report hangs on it). The existing factories keep today's behaviour (NOT_HELD, no emitter).
+    /// `SETTLED` report hangs on it), and the `storageReadDeadline` that closes the DHT store to reads (#4457). The existing factories
+    /// keep today's behaviour (NOT_HELD, no emitter, no store to close).
     public static DrainProcedure drainProcedure(InFlightRequestTracker tracker,
                                                 Runnable swimLeaveEmitter,
                                                 Consumer<DrainReason> drainInitiatedEmitter,
                                                 Function<DrainWindow, Promise<DepartureOutcome>> departurePush,
                                                 Runnable jvmExit,
                                                 Supplier<HoldAnswer> holdAnswer,
-                                                Consumer<DepartureOutcome> pushSettledEmitter) {
+                                                Consumer<DepartureOutcome> pushSettledEmitter,
+                                                LongConsumer storageReadDeadline) {
         return drainProcedure(tracker,
                               swimLeaveEmitter,
                               drainInitiatedEmitter,
@@ -282,7 +302,8 @@ public final class DrainProcedure {
                               jvmExit,
                               DEFAULT_DRAIN_TIMEOUT,
                               holdAnswer,
-                              pushSettledEmitter);
+                              pushSettledEmitter,
+                              storageReadDeadline);
     }
 
     /// Fully-explicit variant of the hold-aware factory with a caller-supplied drain grace window. Package-private: production
@@ -294,7 +315,8 @@ public final class DrainProcedure {
                                          Runnable jvmExit,
                                          TimeSpan drainTimeout,
                                          Supplier<HoldAnswer> holdAnswer,
-                                         Consumer<DepartureOutcome> pushSettledEmitter) {
+                                         Consumer<DepartureOutcome> pushSettledEmitter,
+                                         LongConsumer storageReadDeadline) {
         return new DrainProcedure(tracker,
                                   swimLeaveEmitter,
                                   drainInitiatedEmitter,
@@ -302,7 +324,8 @@ public final class DrainProcedure {
                                   jvmExit,
                                   drainTimeout,
                                   holdAnswer,
-                                  pushSettledEmitter);
+                                  pushSettledEmitter,
+                                  storageReadDeadline);
     }
 
     /// A legacy push knows nothing of sole copies: whatever it settles with, the outcome is [DepartureOutcome#COMPLETED].
@@ -332,6 +355,7 @@ public final class DrainProcedure {
 
     private void startDrain(DrainReason reason) {
         drainStartNanos = Time.nanos();
+        storageReadDeadline.accept(drainStartNanos + drainTimeout.nanos());
         drainStartMillis = Time.millis();
         initiatedReason.set(reason);
         episodePush.set(pushFor(reason));
@@ -356,6 +380,7 @@ public final class DrainProcedure {
             return;
         }
 
+        storageReadDeadline.accept(end);
         log.warn("DrainProcedure: core absent — the drain ends in {}ms at the latest", grace.millis());
         warnIfDepartureIsCut(end);
         SharedScheduler.schedule(this::onGraceExpired, grace);
@@ -471,7 +496,8 @@ public final class DrainProcedure {
     }
 
     /// Departure-push settled (acks in, or its bounded window ended). Records and logs the outcome, then flips the second exit
-    /// gate, so the outcome is known before `jvmExit` runs. Then runs the push-settled emitter with the outcome: the node reports `SETTLED`.
+    /// gate, so the outcome is known before `jvmExit` runs. Then closes the store to reads (#4457) and runs the push-settled emitter
+    /// with the outcome: the node reports `SETTLED`.
     private void onPushSettled(DepartureOutcome outcome) {
         departureOutcome.set(Option.some(outcome));
         if (outcome == DepartureOutcome.COMPLETED_WITH_DATA_AT_RISK) {
@@ -480,6 +506,7 @@ public final class DrainProcedure {
         }
 
         pushSettled.set(true);
+        storageReadDeadline.accept(Time.nanos());
         pushSettledEmitter.accept(outcome);
         awaitReportThenExit();
     }
@@ -529,6 +556,7 @@ public final class DrainProcedure {
             return;
         }
 
+        storageReadDeadline.accept(Time.nanos());
         emitSwimLeaveSafely();
         jvmExit.run();
     }

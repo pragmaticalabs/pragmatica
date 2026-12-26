@@ -75,6 +75,8 @@ public final class DrainCommandRegistry {
     private final AtomicReference<Published> published = new AtomicReference<>(Published.EMPTY);
     private final AtomicLong sequence = new AtomicLong();
     private final Map<NodeId, Long> commandedAt = new ConcurrentHashMap<>();
+    /// The nodes whose time in [#commandedAt] is already the one of their acknowledgement.
+    private final Set<NodeId> acknowledged = ConcurrentHashMap.newKeySet();
     private final LongSupplier nanoClock;
     /// The latest tenure the command times are of; read and written under this object's monitor.
     private long timedTenure = DrainPins.NO_TERM;
@@ -194,12 +196,21 @@ public final class DrainCommandRegistry {
                             .or(() -> newPin(head)));
     }
 
-    /// Whether this process last began to command a drain of `node` less than `bound` ago. The time is kept after the pin is dropped,
+    /// Whether this process last began to command a drain of `node` less than `bound` ago, counted from the node's acknowledgement once there is one. The time is kept after the pin is dropped,
     /// which happens as soon as membership holds the node Dead, while its drain may still be running (#4761).
     public boolean commandedWithin(NodeId node, TimeSpan bound) {
         return Option.option(commandedAt.get(node))
                      .filter(since -> nanoClock.getAsLong() - since < bound.nanos())
                      .isPresent();
+    }
+
+    /// Counts the time of a commanded drain from now on, once: the node has acknowledged the command (#4457). The queue counts its wait from that same
+    /// acknowledgement, so a deletion counted from the command alone could come before the queue's wait has ended. A repeated acknowledgement moves nothing.
+    @Contract
+    public synchronized void commandAcknowledged(NodeId node) {
+        if (commandedAt.containsKey(node) && acknowledged.add(node)) {
+            commandedAt.put(node, nanoClock.getAsLong());
+        }
     }
 
     /// Takes now as the time of a command this process did not see. A time already held in this tenure stands, so a repeated call moves nothing. It may
@@ -226,6 +237,7 @@ public final class DrainCommandRegistry {
         if (term > timedTenure) {
             timedTenure = term;
             commandedAt.clear();
+            acknowledged.clear();
         }
     }
 
@@ -234,11 +246,13 @@ public final class DrainCommandRegistry {
     public synchronized void forgetOrder(NodeId node) {
         if (!isDrainRequested(node)) {
             commandedAt.remove(node);
+            acknowledged.remove(node);
         }
     }
 
     private DrainPin newPin(Head head) {
         commandedAt.put(head.node(), nanoClock.getAsLong());
+        acknowledged.remove(head.node());
 
         return DrainPin.drainPin(DrainId.drainId(head.node(), sequence.incrementAndGet()),
                                  head.processToken(),

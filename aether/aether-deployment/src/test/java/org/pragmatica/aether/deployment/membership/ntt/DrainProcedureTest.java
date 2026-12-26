@@ -4,12 +4,22 @@
 // See LICENSE in the repository root for full terms.
 package org.pragmatica.aether.deployment.membership.ntt;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongConsumer;
 
+import org.pragmatica.aether.config.TimeoutsConfig.ClusterTimeouts;
 import org.pragmatica.aether.deployment.cluster.DrainReason;
 import org.pragmatica.aether.deployment.drain.InFlightRequestTracker;
+import org.pragmatica.consensus.NodeId;
+import org.pragmatica.dht.ConsistentHashRing;
+import org.pragmatica.dht.DHTConfig;
+import org.pragmatica.dht.DHTError;
+import org.pragmatica.dht.DHTNode;
+import org.pragmatica.dht.storage.MemoryStorageEngine;
 import org.pragmatica.lang.Option;
 import org.pragmatica.lang.Promise;
 import org.pragmatica.lang.Unit;
@@ -25,6 +35,8 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.pragmatica.lang.io.TimeSpan.timeSpan;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -144,6 +156,7 @@ class DrainProcedureTest {
     @Nested
     class GraceByReason {
         private static final TimeSpan DEFAULT_GRACE = timeSpan(30).seconds();
+        private static final byte[] KEY = "key".getBytes(StandardCharsets.UTF_8);
 
         @Test
         @Timeout(20)
@@ -299,6 +312,60 @@ class DrainProcedureTest {
 
             procedure.initiate(DrainReason.COMMANDED);
             assertThat(pushCutWarnings(() -> procedure.initiate(DrainReason.CORE_ABSENCE))).isZero();
+        }
+
+        /// #4457: a node that was paused past the core-absence end refuses the read it wakes to, although its end timer has not acted.
+        /// The pause is modelled by cutting the procedure off from the store once the core absence has arrived: what its own timers do
+        /// later does not reach the store, only the clock moves. Mutation: set no read deadline at the core-absence end.
+        @ParameterizedTest
+        @EnumSource(value = DrainReason.class, names = {"COMMANDED", "CORE_ABSENCE"})
+        void coreAbsenceEnd_passedWhilePaused_theNodeRefusesTheRead_beforeItsTimerActs(DrainReason reason) {
+            var paused = new AtomicBoolean(false);
+            var node = storingNode();
+            var procedure = readClosingProcedureWithWorkInFlight(deadline -> closeUnlessPaused(paused, node, deadline));
+
+            procedure.initiate(reason);
+            procedure.initiate(DrainReason.CORE_ABSENCE);
+            paused.set(true);
+            time.advance(timeSpan(ClusterTimeouts.CORE_ABSENCE_DRAIN_GRACE.millis() - 1).millis());
+            assertThat(node.getLocal(KEY).await().isSuccess()).as("before the end the node still answers").isTrue();
+            time.advance(timeSpan(2).millis());
+            assertThat(node.getLocal(KEY).await()).as("past the end it answers no read")
+                      .isEqualTo(DHTError.storageClosedToReads().result());
+        }
+
+        private static DHTNode storingNode() {
+            var self = new NodeId("node-0");
+            var ring = ConsistentHashRing.<NodeId> consistentHashRing();
+
+            ring.addNode(self);
+            var node = DHTNode.dhtNode(self, MemoryStorageEngine.memoryStorageEngine(), ring, DHTConfig.SINGLE_NODE);
+
+            assertThat(node.putLocal(KEY, KEY).await().isSuccess()).as("setup: stored").isTrue();
+
+            return node;
+        }
+
+        private static void closeUnlessPaused(AtomicBoolean paused, DHTNode node, long deadlineNanos) {
+            if (!paused.get()) {
+                node.closeToReadsAt(deadlineNanos);
+            }
+        }
+
+        private static DrainProcedure readClosingProcedureWithWorkInFlight(LongConsumer storageReadDeadline) {
+            var tracker = InFlightRequestTracker.inFlightRequestTracker();
+
+            tracker.enter();
+
+            return DrainProcedure.drainProcedure(tracker,
+                                                 () -> {},
+                                                 _ -> {},
+                                                 _ -> Promise.promise(),
+                                                 () -> {},
+                                                 DEFAULT_GRACE,
+                                                 () -> HoldAnswer.NOT_HELD,
+                                                 _ -> {},
+                                                 storageReadDeadline);
         }
 
         private static long pushCutWarnings(Runnable action) {
@@ -654,7 +721,8 @@ class DrainProcedureTest {
                                                  exits::incrementAndGet,
                                                  timeSpan(10).seconds(),
                                                  () -> HoldAnswer.NOT_HELD,
-                                                 settled::set);
+                                                 settled::set,
+                                                 _ -> {});
         }
 
         private static Promise<DepartureOutcome> countedCompletedPush(AtomicInteger pushStarts) {
@@ -841,7 +909,8 @@ class DrainProcedureTest {
                                                           _ -> Promise.success(DepartureOutcome.COMPLETED),
                                                           exits::incrementAndGet,
                                                           () -> HoldAnswer.NOT_HELD,
-                                                          _ -> settled.incrementAndGet());
+                                                          _ -> settled.incrementAndGet(),
+                                                          _ -> {});
 
             procedure.awaitSettledReport(wait);
 

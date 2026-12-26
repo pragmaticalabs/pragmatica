@@ -15,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -39,6 +40,7 @@ import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.SwimSuspe
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.SwimUnknown;
 import org.pragmatica.aether.deployment.membership.fsm.MembershipEvent.UpHysteresisMet;
 import org.pragmatica.aether.deployment.membership.MembershipConfig;
+import org.pragmatica.aether.deployment.membership.ntt.DrainProcedure;
 import org.pragmatica.aether.slice.generation.HealthHint;
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.consensus.net.NodeInfo;
@@ -156,6 +158,14 @@ public final class MembershipFsm {
     /// needs to be confirmed" is the same epistemic budget. AetherNode wires the live configured
     /// value through the dedicated overload.
     private static final TimeSpan DEFAULT_DEPARTURE_TIMEOUT = MembershipConfig.membershipConfig().splitTimeout();
+    /// Default drain grace: how long a node that received the DRAIN may still answer and push before its grace deadline
+    /// halts it ([`DrainProcedure#DEFAULT_DRAIN_TIMEOUT`], the grace every node drains with). An acknowledged drain is
+    /// not expired before it has passed, see [`#drainGrace`].
+    private static final TimeSpan DEFAULT_DRAIN_GRACE = DrainProcedure.DEFAULT_DRAIN_TIMEOUT;
+    /// The least [`#drainWindow`] of a node in production, however short its split timeout is: the drain grace of 30 s and 15 s for the command to
+    /// reach the node and for its halt. The queue of drains and the deletion of a drained machine both wait [`#drainWindow`], so neither has a
+    /// bound of its own. [taste, marked: the 15 s are the default split timeout, not measured]
+    public static final TimeSpan MIN_DRAIN_WINDOW = TimeSpan.timeSpan(45).seconds();
     /// Default join-grace window (M10, cluster-topology-overhaul Wave 7): a tracked member that
     /// NEVER reaches MEMBER within this window of its first observation is reaped OBSERVED→DEAD
     /// via [`JoinGraceExpiredNeverHealthy`] (never silently counted, never a permanent ghost in
@@ -256,15 +266,16 @@ public final class MembershipFsm {
     /// they never transition INTO `Departing` — so wiring a side effect here can NEVER fire per
     /// QUIC flap (the landmine that reverted commit `d3e54717e` re-introduced on `PeerDisconnected`).
     ///
-    /// Default no-op (production-inert): AetherNode wires it to the DHT topology listener's
-    /// ring-prune (`DHTTopologyListener.onNodeDeparting`) so a drained node drops out of the
-    /// consistent-hash ring at the DRAIN-COMMAND edge — re-replicating its keys to LIVE owners
-    /// within the ~850ms `ArtifactStore` retry window, BEFORE the node halts and seconds ahead of
-    /// the SWIM-driven `MembershipDecision.NodeRemoved` DEAD-edge prune. Strictly idempotent with
-    /// that later DEAD-edge prune (the ring's `removeNode` is a no-op for an absent node), so the
-    /// node is pruned once per drain regardless of which edge fires first. Reset to the no-op by
-    /// passing `null` to [`#onEnteredDeparting`].
-    private volatile Consumer<NodeId> onEnteredDeparting = ignored -> {};
+    /// The listener receives the event that caused the edge, because the causes differ in what the member still does. A drained
+    /// member (`DrainRequested`) keeps answering until it halts, and only the leader sees that edge; a member that left
+    /// (`SwimDeparted`) or stayed absent (`DownHysteresisMet`) answers no more.
+    ///
+    /// Default no-op (production-inert): AetherNode wires it to the DHT topology listener. A drain is only recorded there
+    /// (`DHTTopologyListener.onNodeDraining`): the ring keeps the member until its DEAD edge
+    /// (`MembershipDecision.NodeRemoved`), so the leader and every other node compute the same replica set while it drains.
+    /// The other two causes prune the ring at this edge (`DHTTopologyListener.onNodeDeparting`), idempotently with the later
+    /// DEAD-edge prune. Reset to the no-op by passing `null` to [`#onEnteredDeparting`].
+    private volatile BiConsumer<NodeId, MembershipEvent> onEnteredDeparting = (_, _) -> {};
 
     /// Departing-RECOVERY listener (seed-500 part 2, symmetry fix) invoked ONCE per fresh
     /// DEPARTING→MEMBER recovery transition — at the SAME central dispatch chokepoint
@@ -333,6 +344,10 @@ public final class MembershipFsm {
     /// re-checks the state under the per-member monitor before terminalizing (the
     /// `cancel(false)`-cannot-stop-a-running-task race, same discipline as the eviction backstop).
     private final TimeSpan departureTimeout;
+    /// The drain grace of the draining node (#4457). From the first acknowledgement of a drain its DEPARTING timeout lasts
+    /// this grace plus [`#departureTimeout`]: until the grace has passed the node may still answer and push, so the
+    /// timer must not declare it dead, which would also let the leader command the next queued drain.
+    private final TimeSpan drainGrace;
     /// Join-grace window (M10, Wave 7) — see [`#DEFAULT_JOIN_GRACE`]. Armed on tracking creation
     /// and re-armed on a fenced rejoin (DEAD→OBSERVED); cancelled on promotion to MEMBER and on
     /// death. A firing timer dispatches [`JoinGraceExpiredNeverHealthy`], which the state table
@@ -347,13 +362,31 @@ public final class MembershipFsm {
                           long suspectHintTtlMs,
                           TimeSpan evictionBackstop,
                           TimeSpan departureTimeout,
+                          TimeSpan drainGrace,
                           TimeSpan joinGrace) {
         this.observer = observer;
         this.wallClockMs = wallClockMs;
         this.suspectHintTtlMs = suspectHintTtlMs;
         this.evictionBackstop = evictionBackstop;
         this.departureTimeout = departureTimeout;
+        this.drainGrace = drainGrace;
         this.joinGrace = joinGrace;
+    }
+
+    /// The time a commanded node may still be draining (#4457): its drain grace plus [`#departureTimeout`], the margin in which the command
+    /// reaches the node (a drain the node has not acknowledged within it is withdrawn). The DEPARTING timeout of an acknowledged drain lasts this long,
+    /// and the machine of a commanded node is not deleted before it has passed. In production never less than [`#MIN_DRAIN_WINDOW`].
+    public TimeSpan drainWindow() {
+        return drainGrace.plus(departureTimeout);
+    }
+
+    /// The default drain grace, or more where `departureTimeout` is so short that the window would fall below [`#MIN_DRAIN_WINDOW`].
+    private static TimeSpan drainGraceBeside(TimeSpan departureTimeout) {
+        var least = MIN_DRAIN_WINDOW.nanos() - departureTimeout.nanos();
+
+        return least > DEFAULT_DRAIN_GRACE.nanos()
+               ? TimeSpan.timeSpan(least).nanos()
+               : DEFAULT_DRAIN_GRACE;
     }
 
     /// Factory with the default no-op transition observer, the system wall clock, and NO hint decay
@@ -371,6 +404,7 @@ public final class MembershipFsm {
                                  Long.MAX_VALUE,
                                  DEFAULT_EVICTION_BACKSTOP,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
@@ -383,6 +417,7 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  DEFAULT_EVICTION_BACKSTOP,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
@@ -390,7 +425,7 @@ public final class MembershipFsm {
     /// backstop window (#131 Model C, from `MembershipConfig.splitTimeout`), and the
     /// Wave-7 DEPARTING-timeout / join-grace windows (both from `MembershipConfig.splitTimeout`
     /// — the single membership timing constant, see [`#DEFAULT_DEPARTURE_TIMEOUT`] /
-    /// [`#DEFAULT_JOIN_GRACE`]). System wall clock, no-op observer.
+    /// [`#DEFAULT_JOIN_GRACE`]). System wall clock, no-op observer. The drain window is never less than [`#MIN_DRAIN_WINDOW`].
     public static MembershipFsm membershipFsm(long suspectHintTtlMs,
                                               TimeSpan evictionBackstop,
                                               TimeSpan departureTimeout,
@@ -400,6 +435,7 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  evictionBackstop,
                                  departureTimeout,
+                                 drainGraceBeside(departureTimeout),
                                  joinGrace);
     }
 
@@ -416,6 +452,7 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  DEFAULT_EVICTION_BACKSTOP,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
@@ -431,19 +468,43 @@ public final class MembershipFsm {
                                  suspectHintTtlMs,
                                  evictionBackstop,
                                  DEFAULT_DEPARTURE_TIMEOUT,
+                                 DEFAULT_DRAIN_GRACE,
                                  DEFAULT_JOIN_GRACE);
     }
 
-    /// Deepest factory (Wave 7): everything explicit, including the DEPARTING-timeout and
-    /// join-grace windows — lets the deterministic FSM-simulation tests drive the H2/M10 timers
-    /// with near-zero windows.
+    /// Factory with explicit DEPARTING-timeout and join-grace windows (Wave 7) and the default drain grace — lets the
+    /// deterministic FSM-simulation tests drive the H2/M10 timers with near-zero windows.
     public static MembershipFsm membershipFsm(FsmObserver<MembershipState, MembershipEvent> observer,
                                               LongSupplier wallClockMs,
                                               long suspectHintTtlMs,
                                               TimeSpan evictionBackstop,
                                               TimeSpan departureTimeout,
                                               TimeSpan joinGrace) {
-        return new MembershipFsm(observer, wallClockMs, suspectHintTtlMs, evictionBackstop, departureTimeout, joinGrace);
+        return membershipFsm(observer,
+                             wallClockMs,
+                             suspectHintTtlMs,
+                             evictionBackstop,
+                             departureTimeout,
+                             DEFAULT_DRAIN_GRACE,
+                             joinGrace);
+    }
+
+    /// Deepest factory: everything explicit, including the drain grace that an acknowledged drain adds to its DEPARTING
+    /// timeout (#4457).
+    public static MembershipFsm membershipFsm(FsmObserver<MembershipState, MembershipEvent> observer,
+                                              LongSupplier wallClockMs,
+                                              long suspectHintTtlMs,
+                                              TimeSpan evictionBackstop,
+                                              TimeSpan departureTimeout,
+                                              TimeSpan drainGrace,
+                                              TimeSpan joinGrace) {
+        return new MembershipFsm(observer,
+                                 wallClockMs,
+                                 suspectHintTtlMs,
+                                 evictionBackstop,
+                                 departureTimeout,
+                                 drainGrace,
+                                 joinGrace);
     }
 
     /// Register the confirmed-departure listener invoked ONCE per fresh edge into DEAD — at the
@@ -506,15 +567,14 @@ public final class MembershipFsm {
     /// Register the departing-edge listener invoked ONCE per fresh edge INTO `Departing` (seed-500
     /// part 2) — at the central dispatch chokepoint, for the deliberate-departure ingresses only
     /// (`DrainRequested` / graceful `SwimDeparted` / `DownHysteresisMet`; never a transient
-    /// transport-doubt flap, which only ever reaches SUSPECT). AetherNode wires this to
-    /// `DHTTopologyListener.onNodeDeparting` so a drained node is pruned from the DHT ring at the
-    /// drain-command edge — re-replicating its keys to live owners within the `ArtifactStore` retry
-    /// window, idempotently with the later SWIM-driven DEAD-edge prune. A `null` argument resets it
-    /// to the no-op. Mirrors [`#onConfirmedDeparture`]'s nullable-reset semantics.
+    /// transport-doubt flap, which only ever reaches SUSPECT). The second argument is that ingress event,
+    /// the cause of the departure: AetherNode only records a drain in the DHT topology listener, and prunes the
+    /// DHT ring for the other two. A `null` argument resets it to the no-op. Mirrors
+    /// [`#onConfirmedDeparture`]'s nullable-reset semantics.
     @Contract
-    public void onEnteredDeparting(Consumer<NodeId> listener) {
+    public void onEnteredDeparting(BiConsumer<NodeId, MembershipEvent> listener) {
         this.onEnteredDeparting = listener == null
-                                  ? ignored -> {}
+                                  ? (_, _) -> {}
                                   : listener;
     }
 
@@ -869,8 +929,10 @@ public final class MembershipFsm {
         withMember(id, tracking -> tracking.dispatch(new JoinGraceExpiredNeverHealthy()));
     }
 
-    /// Operator / controller requested `id` drain gracefully (M10, cluster-topology-overhaul
-    /// Wave 7 — the drain command is routed THROUGH the FSM instead of bypassing it). Drives
+    /// The drain of `id`, an operator's or the controller's, is commanded (M10, cluster-topology-overhaul
+    /// Wave 7 — the drain command is routed THROUGH the FSM instead of bypassing it). Called when the
+    /// drain is commanded, never while it waits behind another one (#4457): a waiting node stays an
+    /// ordinary member and its DEPARTING timeout has not started. Drives
     /// OBSERVED/MEMBER/SUSPECT → DEPARTING: the target stops counting toward effective and the
     /// DEPARTING timeout (H2) terminalizes it if it goes silent; a `SwimHealthy` does not take it back,
     /// whatever its incarnation (#4648). When the timeout finds the DRAIN unacknowledged and no
@@ -885,13 +947,30 @@ public final class MembershipFsm {
     /// (#1054). LATCHED for the member's current drain episode ([`MembershipState.Departure#ACKNOWLEDGED`]): a drainee
     /// that acknowledged and then halted stops ponging, and the leader's readiness sweep forgets it within
     /// `pingInterval × 3` — long before the DEPARTING timeout — so the acknowledgement cannot be a live read at
-    /// expiry. An acknowledged drain terminalizes at expiry; only a never-acknowledged drain with no death evidence
-    /// is withdrawn. Ignored outside an ordered departure, so a report seen before the order, or after its withdrawal, arms nothing:
-    /// a target that got the DRAIN after the withdrawal ends through SWIM's FAULTY edge. Never creates tracking for an id this FSM has not observed: a pong alone is not membership
+    /// expiry. The FIRST acknowledgement of the episode also moves the expiry to the drain grace plus the DEPARTING timeout,
+    /// counted from now (#4457); a repeated one moves nothing. An acknowledged drain terminalizes at expiry; only a
+    /// never-acknowledged drain with no death evidence is withdrawn. Ignored outside an ordered departure, so a report seen before
+    /// the order, or after its withdrawal, arms nothing: a target that got the DRAIN after the withdrawal ends through SWIM's
+    /// FAULTY edge. Never creates tracking for an id this FSM has not observed: a pong alone is not membership
     /// evidence. Idempotent — production calls it on every `DRAINING` pong.
     @Contract
     public void onDrainAcknowledged(NodeId id) {
         Option.option(members.get(id)).onPresent(tracking -> tracking.dispatch(new DrainAcknowledged()));
+    }
+
+    /// Whether the node is in an ordered departure whose DRAIN it has acknowledged, so its DEPARTING timeout already lasts [`#drainWindow`].
+    public boolean holdsAcknowledgedDrain(NodeId id) {
+        return Option.option(members.get(id))
+                     .map(MemberTracking::isDepartingAcknowledged)
+                     .or(false);
+    }
+
+    /// Whether the node is DEPARTING without an order (#4457): it fell silent or left. The leader commands no drain of it. The state ends by a sign of
+    /// life ([`#onDepartingRecovery`]) or, at the latest when the DEPARTING timeout expires, in DEAD.
+    public boolean departsWithoutOrder(NodeId id) {
+        return Option.option(members.get(id))
+                     .map(MemberTracking::isDepartingUnordered)
+                     .or(false);
     }
 
     /// The presence sampler down-hysteresis threshold was crossed for `id` (sustained absence over the
@@ -1279,18 +1358,19 @@ public final class MembershipFsm {
     }
 
     /// The DHT data-path routing set: every tracked member that is ROUTABLE for a NEW replica
-    /// op — NOT terminally DEAD AND NOT DEPARTING (i.e. OBSERVED + MEMBER + SUSPECT). This is
+    /// read — NOT terminally DEAD AND NOT DEPARTING (i.e. OBSERVED + MEMBER + SUSPECT). This is
     /// strictly NARROWER than [`#broadcastEligibleMembers`], which keeps DEPARTING reachable so
     /// consensus broadcast and best-effort forward-routing ([`#reachableMembers`]) still flow to a
     /// drainer while it serves its in-flight work.
     ///
     /// A DEPARTING node has been commanded to drain and will `Runtime.halt` within the grace
-    /// window; routing a NEW DHT write/read replica to it produces a silent zombie target (the
+    /// window; routing a NEW DHT read to it produces a silent zombie target (the
     /// QUIC send returns `Sent`, no synchronous refusal, so the [`QuorumCollector`] never sees a
     /// failure and stalls until the per-op timeout). Excluding DEPARTING here closes that window
     /// at drain-COMMAND time (the `DrainRequested` ingress, ~1s after a scale-down via the leader
     /// ping), well before the node halts and far ahead of the ~14s SWIM suspect-aging path — so a
-    /// write arriving a few seconds after a scale-down never targets the drainer.
+    /// read arriving a few seconds after a scale-down never targets the drainer. DHT writes take
+    /// [`#broadcastEligibleMembers`]: a leaving node takes them until it closes its store (#4457).
     ///
     /// This only governs NEW-op target SELECTION; in-flight ops (tracked by correlation id) and
     /// the drainer's own [`InFlightRequestTracker`] are untouched, so in-flight drain semantics are
@@ -1508,14 +1588,16 @@ public final class MembershipFsm {
 
     /// Departing-edge hook invoked CENTRALLY on every fresh edge INTO `Departing` (detected in
     /// [`MemberTracking#dispatch`], the SAME branch that arms the H2 departure timeout). Fires the
-    /// [`#onEnteredDeparting`] listener (default no-op) at this single chokepoint so the DHT ring
-    /// is pruned of the drainer at the drain-command edge (seed-500 part 2). Reached only via the
+    /// [`#onEnteredDeparting`] listener (default no-op) with the event that caused the edge, at this single
+    /// chokepoint, so the DHT listener can tell a drain from a leave (seed-500 part 2). Reached only via the
     /// deliberate-departure transitions in [`MembershipState`] (`DrainRequested` / `SwimDeparted` /
     /// `DownHysteresisMet`) — never a transient transport flap — so this side effect cannot storm.
     @Contract
-    private void onDepartingEdge(NodeId id) {
-        log.info("MembershipFsm member {} entered DEPARTING — pruning DHT routing/ring view", id);
-        onEnteredDeparting.accept(id);
+    private void onDepartingEdge(NodeId id, MembershipEvent cause) {
+        log.info("MembershipFsm member {} entered DEPARTING on {}",
+                 id,
+                 cause.getClass().getSimpleName());
+        onEnteredDeparting.accept(id, cause);
     }
 
     /// Departing-recovery hook invoked CENTRALLY on the fresh DEPARTING→MEMBER recovery transition
@@ -1718,6 +1800,7 @@ public final class MembershipFsm {
                                           this::reachabilityLatchedEdge,
                                           wallClockMs,
                                           departureTimeout,
+                                          drainWindow(),
                                           joinGrace,
                                           node -> joinGraceReapEligibility.test(node),
                                           () -> onePlaneWorkerEviction,
@@ -1792,7 +1875,7 @@ public final class MembershipFsm {
         /// deliberate-departure ingresses only (`DrainRequested` / `SwimDeparted` /
         /// `DownHysteresisMet`); transport flaps never reach `Departing`. Wired to the DHT
         /// ring-prune; default no-op upstream.
-        private final Consumer<NodeId> onEnteredDeparting;
+        private final BiConsumer<NodeId, MembershipEvent> onEnteredDeparting;
         /// Departing-recovery sink (seed-500 part 2, symmetry fix) — invoked from [`#dispatch`] on
         /// the fresh DEPARTING→MEMBER recovery transition (a refuted silence or a withdrawn drain). Wired to the DHT ring
         /// RE-ADD; the symmetric counterpart to [`#onEnteredDeparting`]. Default no-op upstream.
@@ -1908,11 +1991,14 @@ public final class MembershipFsm {
         private Option<ScheduledFuture<?>> evictionBackstopHandle = Option.none();
         /// Pending DEPARTING timeout (H2, Wave 7). `Some(future)` while the member is in DEPARTING;
         /// armed on the fresh edge INTO `Departing`, restarted once by a drain ordered during a departure from
-        /// silence, cancelled on any edge OUT of it (recovery or
+        /// silence and once by the drain's first acknowledgement, cancelled on any edge OUT of it (recovery or
         /// death via another path). The firing task re-checks the state under this monitor
         /// ([`#terminalizeIfStillDeparting`]) so a recovery racing the fired-but-not-yet-run task
         /// can never be killed. Mutated only under the per-member monitor.
         private Option<ScheduledFuture<?>> departureTimeoutHandle = Option.none();
+        /// Number of the latest DEPARTING-timeout arming; a fired task of an earlier arming is void
+        /// ([`#expireDeparture`]). Mutated only under the per-member monitor.
+        private long departureArming = 0;
         /// Pending join-grace reaper (M10, Wave 7). Armed on tracking creation and on a fenced
         /// rejoin (DEAD→OBSERVED edge); cancelled on promotion to MEMBER and on death. The firing
         /// task dispatches [`JoinGraceExpiredNeverHealthy`], a state-table no-op everywhere but
@@ -1924,6 +2010,9 @@ public final class MembershipFsm {
         /// DEPARTING timeout window — the manager's [`MembershipFsm#departureTimeout`], captured at
         /// construction. Final → monitor-free read.
         private final TimeSpan departureTimeout;
+        /// DEPARTING timeout window of an acknowledged drain, counted from its first acknowledgement: the manager's
+        /// [`MembershipFsm#drainGrace`] plus [`#departureTimeout`]. Final → monitor-free read.
+        private final TimeSpan acknowledgedDepartureTimeout;
         /// Join-grace window — the manager's [`MembershipFsm#joinGrace`], captured at construction.
         /// Final → monitor-free read.
         private final TimeSpan joinGrace;
@@ -1938,13 +2027,14 @@ public final class MembershipFsm {
                                Consumer<NodeId> onNeverReachableDeath,
                                Consumer<NodeId> onJoinGraceReaped,
                                Consumer<NodeId> onNeverJoinedDeath,
-                               Consumer<NodeId> onEnteredDeparting,
+                               BiConsumer<NodeId, MembershipEvent> onEnteredDeparting,
                                Consumer<NodeId> onDepartingRecovery,
                                Consumer<MembershipTransitionRecord> transitionSink,
                                Consumer<MembershipDeltaEdge> deltaSink,
                                Consumer<NodeId> onReachabilityLatched,
                                LongSupplier wallClockMs,
                                TimeSpan departureTimeout,
+                               TimeSpan acknowledgedDepartureTimeout,
                                TimeSpan joinGrace,
                                Predicate<NodeId> joinGraceReapEligibility,
                                BooleanSupplier onePlaneEviction,
@@ -1965,6 +2055,7 @@ public final class MembershipFsm {
             this.onReachabilityLatched = onReachabilityLatched;
             this.wallClockMs = wallClockMs;
             this.departureTimeout = departureTimeout;
+            this.acknowledgedDepartureTimeout = acknowledgedDepartureTimeout;
             this.joinGrace = joinGrace;
             this.joinGraceReapEligibility = joinGraceReapEligibility;
         }
@@ -2068,6 +2159,7 @@ public final class MembershipFsm {
             var wasDead = isDead();
             var wasDeparting = isDeparting();
             var wasUnordered = isDepartingUnordered();
+            var wasAcknowledged = isDepartingAcknowledged();
             var from = stateName();
 
             fsm.dispatch(event);
@@ -2097,11 +2189,15 @@ public final class MembershipFsm {
             }
 
             if (!wasDeparting && isDeparting()) {
-                enteredDeparting(emissions);
+                enteredDeparting(event, emissions);
             }
 
             if (wasUnordered && isDeparting() && !isDepartingUnordered()) {
-                armDepartureTimeout();
+                armDepartureTimeout(departureTimeout);
+            }
+
+            if (!wasAcknowledged && isDepartingAcknowledged()) {
+                armDepartureTimeout(acknowledgedDepartureTimeout);
             }
 
             if (wasDeparting && !isDeparting()) {
@@ -2180,14 +2276,14 @@ public final class MembershipFsm {
         }
 
         /// Fresh-edge-into-DEPARTING fan-out (seed-500 part 2): arm the H2 departure timeout, then
-        /// fire the manager's departing hook once so the DHT ring is pruned of this drainer at the
-        /// drain-command edge. Reached only via the deliberate-departure transitions
+        /// fire the manager's departing hook once with the triggering event, the cause of the
+        /// departure. Reached only via the deliberate-departure transitions
         /// (`DrainRequested` / `SwimDeparted` / `DownHysteresisMet`) — the transport-doubt flaps
         /// never reach DEPARTING in the [`MembershipState`] table — so this can never storm per
-        /// QUIC flap. The ring prune it actuates is idempotent with the later DEAD-edge prune.
-        private synchronized void enteredDeparting(List<Runnable> emissions) {
-            armDepartureTimeout();
-            emissions.add(() -> onEnteredDeparting.accept(id));
+        /// QUIC flap. A ring prune it actuates is idempotent with the later DEAD-edge prune.
+        private synchronized void enteredDeparting(MembershipEvent triggeringEvent, List<Runnable> emissions) {
+            armDepartureTimeout(departureTimeout);
+            emissions.add(() -> onEnteredDeparting.accept(id, triggeringEvent));
         }
 
         /// Fresh DEPARTING→MEMBER recovery fan-out (seed-500 part 2, symmetry fix): fire the
@@ -2331,6 +2427,10 @@ public final class MembershipFsm {
 
         private synchronized boolean isDepartingUnordered() {
             return fsm.current() instanceof MembershipState.Departing departing && departing.departure() == MembershipState.Departure.UNORDERED;
+        }
+
+        private synchronized boolean isDepartingAcknowledged() {
+            return fsm.current() instanceof MembershipState.Departing departing && departing.departure() == MembershipState.Departure.ACKNOWLEDGED;
         }
 
         /// Seed-promotion guard: dispatch [`UpHysteresisMet`] (OBSERVED→MEMBER) only when the FSM is
@@ -2481,18 +2581,35 @@ public final class MembershipFsm {
             evictionBackstopHandle = Option.none();
         }
 
-        /// Arm the DEPARTING timeout (H2, Wave 7): after [`#departureTimeout`] of remaining in
+        /// Arm the DEPARTING timeout (H2, Wave 7): after `window` of remaining in
         /// DEPARTING the member terminalizes to DEAD via a delayed `Stopped` — a drainer that went
         /// silent must not wedge in DEPARTING forever (the pre-Wave-7 inescapable trap). Replaces
-        /// a pending handle. Armed by [`#dispatch`] on the fresh edge into DEPARTING, and once more when a
-        /// drain is ordered during a departure from silence (#4648): the target gets the whole window to
-        /// acknowledge. A repeated order does not extend it.
-        private synchronized void armDepartureTimeout() {
+        /// the handle of an earlier arming. Armed by [`#dispatch`] with [`#departureTimeout`] on the fresh edge into
+        /// DEPARTING, and once more when a drain is ordered during a departure from silence (#4648): the target gets the
+        /// whole window to acknowledge. A repeated order does not extend it. The first acknowledgement of a drain arms it
+        /// with [`#acknowledgedDepartureTimeout`] (#4457): the node drains from then on for at most its grace and may answer
+        /// and push until then. A repeated acknowledgement does not extend it, or a node that never halts would never expire.
+        private synchronized void armDepartureTimeout(TimeSpan window) {
             cancelDepartureTimeout();
             if (!retired) {
-                departureTimeoutHandle = Option.some(SharedScheduler.schedule(this::terminalizeIfStillDeparting,
-                                                                              departureTimeout));
+                var arming = ++departureArming;
+
+                departureTimeoutHandle = Option.some(SharedScheduler.schedule(() -> expireDeparture(arming), window));
             }
+        }
+
+        /// The DEPARTING timeout of `arming` fired. A task that was already waiting for the transition guard when the
+        /// acknowledgement re-armed the timeout cannot be cancelled; its arming is no longer the latest, so it does nothing.
+        private void expireDeparture(long arming) {
+            synchronized (transitionGuard) {
+                if (isLatestDepartureArming(arming)) {
+                    terminalizeIfStillDeparting();
+                }
+            }
+        }
+
+        private synchronized boolean isLatestDepartureArming(long arming) {
+            return arming == departureArming;
         }
 
         /// Cancel the pending DEPARTING timeout if armed, and clear the handle. Idempotent; called
@@ -2517,7 +2634,8 @@ public final class MembershipFsm {
         /// `DrainUnacknowledged` instead, which withdraws the member to MEMBER: no DEAD edge, no REMOVED
         /// delta, so no `NodeRemoved` and no container reap. An ACKNOWLEDGED drain terminalizes here
         /// whether or not the target still pongs: the acknowledgement is latched, never re-read, so a
-        /// drainee that halted after acknowledging still dies at expiry. A drain delivered after a
+        /// drainee that halted after acknowledging still dies at expiry, which its first acknowledgement moved past
+        /// the end of its drain grace (#4457). A drain delivered after a
         /// withdrawal still ends in exactly one death, through SWIM's FAULTY edge.
         private void terminalizeIfStillDeparting() {
             synchronized (transitionGuard) {
@@ -2710,7 +2828,7 @@ public final class MembershipFsm {
             return ! isDead();
         }
 
-        /// Whether this member may receive a NEW DHT replica op: it is in the lifecycle (NOT DEAD)
+        /// Whether this member may receive a NEW DHT replica read: it is in the lifecycle (NOT DEAD)
         /// AND has NOT been commanded to drain (NOT DEPARTING). Used by
         /// [`#dhtRoutableMembers`] — a DEPARTING node is about to halt, so it must drop out of the
         /// DHT routing view immediately at the drain edge, before SWIM ages it out. Single monitor

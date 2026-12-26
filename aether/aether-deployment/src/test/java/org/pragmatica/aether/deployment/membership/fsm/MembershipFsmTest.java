@@ -5,6 +5,7 @@
 package org.pragmatica.aether.deployment.membership.fsm;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -192,7 +193,9 @@ class MembershipFsmTest {
     class DepartingTimeoutH2 {
         /// The window the tests let expire.
         private static final TimeSpan FIRING_TIMEOUT = TimeSpan.timeSpan(80).millis();
-        /// Well past [#FIRING_TIMEOUT] and the outer short backstop.
+        /// The grace an acknowledged drain adds to its timeout; its timing is pinned by `MembershipFsmAcknowledgedDrainTest`.
+        private static final TimeSpan FIRING_DRAIN_GRACE = TimeSpan.timeSpan(80).millis();
+        /// Well past [#FIRING_TIMEOUT] plus [#FIRING_DRAIN_GRACE], and the outer short backstop.
         private static final TimeSpan PAST_TIMEOUT = TimeSpan.timeSpan(240).millis();
         /// Longer than every advance a test makes.
         private static final TimeSpan LONG_TIMEOUT = TimeSpan.timeSpan(30).seconds();
@@ -212,6 +215,7 @@ class MembershipFsmTest {
                                                NO_HINT_DECAY,
                                                SHORT_BACKSTOP,
                                                departureTimeout,
+                                               FIRING_DRAIN_GRACE,
                                                LONG_TIMEOUT);
         }
 
@@ -665,6 +669,7 @@ class MembershipFsmTest {
     @Nested
     class OrderDuringSilentDeparture {
         private static final TimeSpan DEPARTURE_TIMEOUT = TimeSpan.timeSpan(1000).millis();
+        private static final TimeSpan DRAIN_GRACE = TimeSpan.timeSpan(500).millis();
         private static final TimeSpan LONG = TimeSpan.timeSpan(1).hours();
 
         @RegisterExtension
@@ -679,6 +684,7 @@ class MembershipFsmTest {
                                                   NO_HINT_DECAY,
                                                   LONG,
                                                   DEPARTURE_TIMEOUT,
+                                                  DRAIN_GRACE,
                                                   LONG);
             promoteCoreMember(manager, A);
             manager.onSwimSuspect(A, 1L);
@@ -723,6 +729,8 @@ class MembershipFsmTest {
             manager.onDrainAcknowledged(A);
             manager.onDrainRequested(A);
             time.advance(TimeSpan.timeSpan(1100).millis());
+            assertThat(manager.memberStates()).as("the acknowledged drain still has its grace").containsEntry(A, "Departing");
+            time.advance(TimeSpan.timeSpan(500).millis());
             manager.onSwimHealthy(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Dead");
         }
@@ -856,11 +864,29 @@ class MembershipFsmTest {
             var manager = activeManager();
             var pruned = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             promoteToMember(manager, A);
             manager.onDrainRequested(A);
             assertThat(manager.memberStates()).containsEntry(A, "Departing");
             assertThat(pruned).containsExactly(A);
+        }
+
+        /// #4457: the DHT only records a drain but prunes its ring for the other two, so the edge must carry its cause.
+        @Test
+        void departingListener_receivesTheEventThatCausedTheEdge() {
+            var manager = activeManager();
+            var causes = new HashMap<NodeId, MembershipEvent>();
+
+            manager.onEnteredDeparting(causes::put);
+            List.of(A, B, C).forEach(id -> promoteToMember(manager, id));
+            manager.onDrainRequested(A);
+            manager.onSwimDeparted(B, 2L);
+            manager.onSwimSuspect(C, 2L);
+            manager.onDownHysteresisMet(C);
+
+            assertThat(causes.get(A)).isInstanceOf(MembershipEvent.DrainRequested.class);
+            assertThat(causes.get(B)).isInstanceOf(MembershipEvent.SwimDeparted.class);
+            assertThat(causes.get(C)).isInstanceOf(MembershipEvent.DownHysteresisMet.class);
         }
 
         @Test
@@ -868,7 +894,7 @@ class MembershipFsmTest {
             var manager = activeManager();
             var pruned = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             promoteToMember(manager, A);
             manager.onSwimDeparted(A, 2L);
             assertThat(pruned).containsExactly(A);
@@ -879,7 +905,7 @@ class MembershipFsmTest {
             var manager = activeManager();
             var pruned = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             promoteToMember(manager, A);
             manager.onSwimSuspect(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Suspect");
@@ -894,7 +920,7 @@ class MembershipFsmTest {
             var pruned = new ArrayList<NodeId>();
             var dead = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             manager.onConfirmedDeparture(dead::add);
             promoteToMember(manager, A);
             manager.onDrainRequested(A);
@@ -909,7 +935,7 @@ class MembershipFsmTest {
             var manager = activeManager();
             var pruned = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             promoteToMember(manager, A);
             manager.onSwimSuspect(A, 2L);
             assertThat(manager.memberStates()).containsEntry(A, "Suspect");
@@ -921,7 +947,7 @@ class MembershipFsmTest {
             var manager = activeManager();
             var pruned = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             promoteToMember(manager, A);
             manager.onPeerDisconnected(A);
             assertThat(manager.memberStates()).containsEntry(A, "Suspect");
@@ -933,7 +959,7 @@ class MembershipFsmTest {
             var manager = activeManager();
             var pruned = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             promoteToMember(manager, A);
             manager.onLivenessGone(A);
             assertThat(manager.memberStates()).containsEntry(A, "Suspect");
@@ -945,7 +971,7 @@ class MembershipFsmTest {
             var manager = activeManager();
             var pruned = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             promoteToMember(manager, A);
             manager.onSwimSuspect(A, 2L);
             manager.onSwimHealthy(A, 3L);
@@ -1033,7 +1059,7 @@ class MembershipFsmTest {
             var pruned = new ArrayList<NodeId>();
             var recovered = new ArrayList<NodeId>();
 
-            manager.onEnteredDeparting(pruned::add);
+            manager.onEnteredDeparting((id, _) -> pruned.add(id));
             manager.onDepartingRecovery(recovered::add);
             departSilently(manager, A);
             manager.onSwimHealthy(A, 2L);

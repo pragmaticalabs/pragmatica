@@ -144,7 +144,7 @@ class NodeReplacementEnvTest {
         var registry = DrainCommandRegistry.drainCommandRegistry(() -> now * 1_000_000L);
 
         registry.bindTerm(() -> 1L);
-        var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, _ -> oldDrainSettled.get(), Set::of, _ -> false);
+        var gate = TopologyAssembly.RegistryOrderedDrains.registryOrderedDrains(registry, _ -> oldDrainSettled.get(), Set::of, _ -> false, () -> MembershipFsm.MIN_DRAIN_WINDOW);
 
         return new ClusterTopologyManager.OrderedDrains() {
             @Override
@@ -215,7 +215,7 @@ class NodeReplacementEnvTest {
     @Test
     void aDrainingOldNode_isNotDeleted_beforeTheDrainBound() {
         acceptedDrainStillRunning("core");
-        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        now += MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1;
         passes(2);
 
         verifyNotDeleted();
@@ -229,7 +229,7 @@ class NodeReplacementEnvTest {
     @Test
     void aDrainingOldWorker_followsTheSameRule() {
         acceptedDrainStillRunning("worker");
-        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        now += MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1;
         passes(2);
 
         verifyNotDeleted();
@@ -257,12 +257,12 @@ class NodeReplacementEnvTest {
     @Test
     void aNewLeader_waitsTheWholeDrainBoundAgain() {
         acceptedDrainStillRunning("core");
-        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        now += MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1;
         passes(1);
 
         wiring = NodeReplacementWiring.wire(inputs(NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
         passes(2);
-        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        now += MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1;
         passes(2);
 
         verifyNotDeleted();
@@ -278,7 +278,7 @@ class NodeReplacementEnvTest {
     void aCommandedNodeDeclaredDead_isNotDeleted_beforeTheDrainBound() {
         acceptedDrainStillRunning("core");
         states.put(OLD, "Dead");
-        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        now += MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1;
         passes(3);
 
         verifyNotDeleted();
@@ -313,7 +313,7 @@ class NodeReplacementEnvTest {
         oldDrainCommanded.set(false);
         wiring = NodeReplacementWiring.wire(inputs(NodeReplacementPlanner.Timings.parse("60000,60000,60000,60000,0,60000,60000")));
         passes(2);
-        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        now += MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1;
         passes(2);
 
         verifyNotDeleted();
@@ -333,7 +333,7 @@ class NodeReplacementEnvTest {
         index.put(new AetherKey.NodeReplacementKey(OLD), new NodeReplacementValue(NEW, "core", NodeReplacementPhase.RETIRING_OLD, now - 1, "dock", "", NodeReplacementValue.MODE_CTM, 0, NodeReplacementPlanner.DRAIN_UNFINISHED, 0L));
         var phases = new ArrayList<>(appliedPasses(2));
 
-        now += NodeReplacementWiring.DRAIN_BOUND_MS - 1;
+        now += MembershipFsm.MIN_DRAIN_WINDOW.millis() - 1;
         phases.addAll(appliedPasses(2));
 
         verifyNotDeleted();

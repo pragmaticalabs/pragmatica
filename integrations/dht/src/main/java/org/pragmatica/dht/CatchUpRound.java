@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
 
 import org.pragmatica.consensus.NodeId;
 import org.pragmatica.dht.DHTMessage.Readiness;
@@ -37,7 +38,8 @@ import org.pragmatica.dht.DHTMessage.Readiness;
 ///     data gone): pull from every source whose digest differs, the union of what survives.
 /// The partition becomes serving when every pull it waits on was stored. A source that never answers
 /// keeps the round undecided; it is abandoned after [DHTAntiEntropy#CATCH_UP_ROUND_TIMEOUT] and a fresh
-/// one starts, so a silent serving source can delay a catch-up but never turn it anchorless.
+/// one starts, so a silent serving source can delay a catch-up but never turn it anchorless. A timed-out round
+/// decides without its silent sources only when enough serving holders answered ([#decideOnAnswersInHand]).
 final class CatchUpRound {
     private record Answer(Readiness readiness, boolean digestMatches) {}
 
@@ -45,10 +47,13 @@ final class CatchUpRound {
     private final long generation;
     private final Partition partition;
     private final Set<NodeId> sources;
-    /// The sources a serving answer from may authorize deciding without the silent ones: current co-replicas
-    /// and exactly recorded previous holders — never a boot-walk node, which answers SERVING for a
-    /// partition it may never have held.
+    /// The sources a serving answer from may authorize deciding without the silent ones: the partition's PREVIOUS
+    /// replica set, which acknowledged the writes this node is missing — never a co-replica outside it, and never a
+    /// boot-walk node, which answers SERVING for a partition it may never have held.
     private final Set<NodeId> anchors;
+    /// How many serving anchors a decision without the silent sources needs: enough to share a member with every
+    /// write quorum of the previous set, so no acknowledged write sits on the silent ones alone.
+    private final int servingAnchorsNeeded;
     private final long startedNanos;
     private final ConcurrentHashMap<NodeId, Answer> answers = new ConcurrentHashMap<>();
     private final Set<NodeId> outstandingPulls = ConcurrentHashMap.newKeySet();
@@ -70,12 +75,14 @@ final class CatchUpRound {
                          Partition partition,
                          Set<NodeId> sources,
                          Set<NodeId> anchors,
+                         int servingAnchorsNeeded,
                          LongSupplier clock) {
         this.id = id;
         this.generation = generation;
         this.partition = partition;
         this.sources = Set.copyOf(sources);
         this.anchors = Set.copyOf(anchors);
+        this.servingAnchorsNeeded = servingAnchorsNeeded;
         this.clock = clock;
         this.startedNanos = clock.getAsLong();
     }
@@ -85,8 +92,9 @@ final class CatchUpRound {
                                      Partition partition,
                                      Set<NodeId> sources,
                                      Set<NodeId> anchors,
+                                     int servingAnchorsNeeded,
                                      LongSupplier clock) {
-        return new CatchUpRound(id, generation, partition, sources, anchors, clock);
+        return new CatchUpRound(id, generation, partition, sources, anchors, servingAnchorsNeeded, clock);
     }
 
     /// The pending spell this round was started for.
@@ -114,9 +122,11 @@ final class CatchUpRound {
         return anchorless.get();
     }
 
-    /// Record one source's answer. Returns `true` exactly once: for the answer that completes the set.
+    /// Record one source's answer. Returns `true` exactly once: for the answer that completes the set. A source that
+    /// could not report a trustworthy state (UNKNOWN: its store failed, or it is closed to reads) has answered nothing:
+    /// it is not recorded and stays silent, so the round never decides on it and never pulls from it.
     boolean answer(NodeId source, Readiness readiness, boolean digestMatches) {
-        if (!sources.contains(source)) {
+        if (!sources.contains(source) || readiness == Readiness.UNKNOWN) {
             return false;
         }
 
@@ -136,33 +146,31 @@ final class CatchUpRound {
         return decidedAtNanos.compareAndSet(UNDECIDED, clock.getAsLong());
     }
 
-    /// Decide on the answers in hand, for a round some source never answered (#1777, H2): allowed only when at
-    /// least one answer came from a serving ANCHOR (co-replica or recorded previous holder) and none was
-    /// UNKNOWN. A serving boot-walk node may hold nothing for the partition, so its answer alone would
-    /// complete it empty while the silent holder keeps the data. A round that heard only from
-    /// catching-up sources never decides on silence — it would be anchorless on a guess. Returns `true`
-    /// exactly once, when this call claimed the decision.
+    /// Decide on the answers in hand, for a round some source never answered (#1777, H2): allowed only when
+    /// [#servingAnchorsNeeded] answers came from serving ANCHORS (the previous replica set). Fewer may all have
+    /// missed a write the silent holders acknowledged (#4457), and the partition would serve the value from
+    /// before it. A serving boot-walk node may hold nothing for the partition, so it does not count. A round that
+    /// heard only from catching-up sources never decides on silence — it would be anchorless on a guess. Returns
+    /// `true` exactly once, when this call claimed the decision.
     boolean decideOnAnswersInHand() {
-        var anyServing = answers.entrySet()
-                                .stream()
-                                .anyMatch(entry -> anchors.contains(entry.getKey()) && entry.getValue()
-                                                                                            .readiness()
-                                                                                            .authoritative());
-
-        return anyServing
-               && !anyUnknown()
-               && claimDecision();
+        return servingAnchors() >= servingAnchorsNeeded && claimDecision();
     }
 
-    int silentCount() {
-        return sources.size() - answers.size();
-    }
-
-    /// Whether any source could not report a trustworthy state — the round must not decide on it.
-    boolean anyUnknown() {
-        return answers.values()
+    private long servingAnchors() {
+        return answers.entrySet()
                       .stream()
-                      .anyMatch(answer -> answer.readiness() == Readiness.UNKNOWN);
+                      .filter(entry -> anchors.contains(entry.getKey()))
+                      .filter(entry -> entry.getValue()
+                                            .readiness()
+                                            .authoritative())
+                      .count();
+    }
+
+    /// The sources with no usable answer: those that never answered and those that refused.
+    Set<NodeId> silentSources() {
+        return sources.stream()
+                      .filter(source -> !answers.containsKey(source))
+                      .collect(Collectors.toUnmodifiableSet());
     }
 
     /// The sources this round must pull from, fixing whether the round is anchored or anchorless.

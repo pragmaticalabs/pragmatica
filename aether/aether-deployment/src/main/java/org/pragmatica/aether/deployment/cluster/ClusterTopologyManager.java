@@ -612,6 +612,9 @@ public interface ClusterTopologyManager extends TopologyManager {
     }
 
     Promise<Unit> drainNode(NodeId targetNodeId, DrainReason reason);
+    /// The nodes with a drain asked for and not yet ended ([DrainQueue#targets]). Such a node may still be an ordinary member, so whoever judges a
+    /// surplus subtracts these. Abstract, not defaulted: an implementation that answered none by default would let one node too many drain.
+    Set<NodeId> queuedDrainTargets();
 
     /// #1543: terminate the provider instance of a retired node and CONFIRM it is gone. Succeeds only when a provider listing shows no
     /// instance of `node` that is provisioning, running or in a state the provider cannot state; every other outcome is a failure

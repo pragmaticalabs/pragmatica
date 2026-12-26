@@ -202,6 +202,20 @@ public sealed interface DHTError extends Cause {
         }
     }
 
+    /// This node's storage refuses the read because it is closed to reads: the node is leaving (#4457). Says nothing about the key,
+    /// least of all that it is absent. Retriable: another replica answers.
+    static DHTError storageClosedToReads() {
+        return StorageClosedToReads.CLOSED;
+    }
+
+    enum StorageClosedToReads implements DHTError, Cause.Transient {
+        CLOSED;
+        @Override
+        public String message() {
+            return "Read refused: this node is leaving and its storage answers no more reads";
+        }
+    }
+
     record ReplicaWritePending(NodeId replica) implements DHTError, Cause.Transient {
         @Override
         public String message() {
@@ -240,8 +254,8 @@ public sealed interface DHTError extends Cause {
         }
     }
 
-    /// One replica's refusal of one read slot: it holds no value and is still catching up, so its "absent"
-    /// is not counted (#1777 track 2). The read as a whole fails [NotCaughtUp] if quorum becomes
+    /// One replica's refusal of one read slot: it is leaving and answers no more reads, or could not read its store (#4457), or it is
+    /// still catching up, so its answer is not counted (#1777 track 2). The read as a whole fails [NotCaughtUp] if quorum becomes
     /// unreachable because of it.
     static DHTError replicaCatchingUp(NodeId replica) {
         return new ReplicaCatchingUp(replica);
@@ -250,14 +264,16 @@ public sealed interface DHTError extends Cause {
     record ReplicaCatchingUp(NodeId replica) implements DHTError, Cause.Transient {
         @Override
         public String message() {
-            return "Replica " + replica.id() + " is still catching up";
+            return "Replica " + replica.id()
+                 + " refused the read: it is leaving, could not read its store, or is still catching up";
         }
     }
 
     record NotCaughtUp(int required, int authoritative) implements DHTError, Cause.Transient {
         @Override
         public String message() {
-            return "Replicas not caught up: required " + required + " authoritative answers, got " + authoritative;
+            return "Replicas leaving or not caught up: required " + required
+                 + " authoritative answers, got " + authoritative;
         }
     }
 

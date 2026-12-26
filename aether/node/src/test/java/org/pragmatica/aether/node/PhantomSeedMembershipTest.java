@@ -82,7 +82,7 @@ class PhantomSeedMembershipTest {
                                                                                  DHTConfig.DEFAULT));
 
         membership = MembershipFsm.membershipFsm();
-        membership.onEnteredDeparting(this::onEnteredDeparting);
+        membership.onEnteredDeparting((node, _) -> onEnteredDeparting(node));
         membership.seed(seeds);
         swim = SwimTestProtocols.swimProtocol(tightConfig(),
                                          new SeedTransport(genuineUp),
@@ -148,7 +148,8 @@ class PhantomSeedMembershipTest {
         assertThat(ring.nodes()).contains(GENUINE);
     }
 
-    /// The FSM holds one DEPARTING listener: prune the ring exactly as `AetherNode.assembleNode` does, THEN
+    /// The FSM holds one DEPARTING listener: prune the ring as `AetherNode.assembleNode` does for a member that was
+    /// not drained (no seed is drained here), THEN
     /// record the edge. The record is what the test thread awaits, so it must come last: recorded first, the
     /// test could assert the ring while `DHTNode.changeRing` (which diffs every partition's replica set
     /// since #1823) was still pruning it.
