@@ -112,6 +112,13 @@ class SwimAccuserTest {
         assertThat(told.state()).isEqualTo(MemberState.SUSPECT);
         assertThat(told.accuser()).isEqualTo(Option.some(WITNESS));
 
+        startNode(WITNESS);
+        pingFrom(RELAY, RELAY_WIRE, List.of(told));
+        pingFrom(SUSPECT, SUSPECT_WIRE, List.of());
+        assertThat(network.toldBy(SELF_WIRE, SUSPECT).getLast().state()).isEqualTo(MemberState.SUSPECT);
+        assertThat(network.toldBy(SELF_WIRE, SUSPECT).getLast().accuser()).as("its own name coming back is no failed probe of its own")
+                  .isEqualTo(Option.none());
+
         accuseAndHear(WITNESS, told);
         assertThat(held()).isEqualTo("SUSPECT");
         assertThat(toldStates()).doesNotContain(MemberState.FAULTY);
