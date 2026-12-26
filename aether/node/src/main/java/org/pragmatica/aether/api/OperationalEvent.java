@@ -8,6 +8,8 @@ import java.util.List;
 
 import org.pragmatica.messaging.Message;
 
+import static org.pragmatica.config.toml.PrintedKey.printedKey;
+
 
 public sealed interface OperationalEvent extends Message.Local {
     record AccessDenied(String principal,
@@ -17,6 +19,7 @@ public sealed interface OperationalEvent extends Message.Local {
                         String requiredRole,
                         String requestId,
                         long timestamp) implements OperationalEvent {
+        /// The path may name a configuration key: the event carries it in its printed form.
         public static AccessDenied accessDenied(String principal,
                                                 String method,
                                                 String path,
@@ -25,7 +28,7 @@ public sealed interface OperationalEvent extends Message.Local {
                                                 String requestId) {
             return new AccessDenied(principal,
                                     method,
-                                    path,
+                                    printedKey(path),
                                     actualRole,
                                     requiredRole,
                                     requestId,
@@ -55,8 +58,14 @@ public sealed interface OperationalEvent extends Message.Local {
                          String requestedBy,
                          String requestId,
                          long timestamp) implements OperationalEvent {
+        /// The event is shown, never looked up by: it carries the key in its printed form.
         public static ConfigChanged configChanged(String key, String scope, String action, RequestOrigin origin) {
-            return new ConfigChanged(key, scope, action, origin.actor(), origin.requestId(), System.currentTimeMillis());
+            return new ConfigChanged(printedKey(key),
+                                     scope,
+                                     action,
+                                     origin.actor(),
+                                     origin.requestId(),
+                                     System.currentTimeMillis());
         }
     }
 

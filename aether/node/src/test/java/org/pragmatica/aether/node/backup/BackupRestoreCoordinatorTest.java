@@ -98,6 +98,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.pragmatica.aether.node.backup.GitFixtures.bareRemote;
+import static org.pragmatica.aether.node.backup.GitFixtures.damagedDocument;
 import static org.pragmatica.aether.node.backup.GitFixtures.git;
 
 /// #1533 — the restore decision against a real KV applier, real git and bare remotes. The applier runs every
@@ -1229,6 +1230,32 @@ class BackupRestoreCoordinatorTest {
             blockOver(remote, Option.none());
 
             assertNamesStepAndAdvice(Step.DOCUMENT_UNDECODABLE, false);
+        }
+
+        /// The entry line of the document is damaged: the warning, its log line and its client text name the line, not its content.
+        @Test
+        void documentUndecodable_overADamagedEntry_namesTheLine_notItsContent() {
+            var remote = bareRemote(temp.resolve("remote.git"));
+
+            seedRaw(remote, damagedDocument("planted-content"));
+            blockOver(remote, Option.none());
+
+            assertNamesStepAndAdvice(Step.DOCUMENT_UNDECODABLE, false);
+
+            try (var log = LogCapture.capture("org.pragmatica.aether.node.backup", Level.DEBUG, false)) {
+                warnings.forEach(BackupWarning.Sink.logging()::emit);
+
+                assertThat(warnings.getFirst().detail()).contains("Line 8: malformed entry").doesNotContain("planted-content");
+                assertThat(warnings.getFirst().clientDetail()).contains("Line 8: malformed entry").doesNotContain("planted-content");
+                assertThat(log.messages()).anyMatch(line -> line.contains("Line 8: malformed entry"))
+                                          .noneMatch(line -> line.contains("planted-content"));
+            }
+        }
+
+        @Test
+        void theRemote_isPrintedWithoutTheUserPartOfItsUrl() {
+            assertThat(BackupRestoreCoordinator.printedRemote("https://ops:planted-content@backup.example/r.git")).isEqualTo("remote https://backup.example/r.git");
+            assertThat(BackupRestoreCoordinator.printedRemote("/srv/backup@1.git")).isEqualTo("remote /srv/backup@1.git");
         }
 
         @Test

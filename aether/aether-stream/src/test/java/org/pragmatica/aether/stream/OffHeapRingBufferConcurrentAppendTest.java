@@ -49,7 +49,11 @@ class OffHeapRingBufferConcurrentAppendTest {
 
         assertThat(failures).isEmpty();
         assertThat(byOffset).as("every append got a DISTINCT offset").hasSize(TOTAL);
-        assertThat(byOffset.keySet()).containsExactlyInAnyOrderElementsOf(LongStream.range(0, TOTAL).boxed().toList());
+        // Sorted before comparing: AssertJ's any-order match is quadratic, and at this size it was most of the test's time.
+        assertThat(byOffset.keySet()
+                           .stream()
+                           .sorted()
+                           .toList()).isEqualTo(LongStream.range(0, TOTAL).boxed().toList());
         assertThat(ring.eventCount()).isEqualTo(TOTAL);
         ring.read(0, TOTAL)
             .onFailure(cause -> assertThat(cause.message()).as("read-back").isNull())

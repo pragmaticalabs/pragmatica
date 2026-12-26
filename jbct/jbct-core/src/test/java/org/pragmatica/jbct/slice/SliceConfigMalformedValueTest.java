@@ -17,13 +17,13 @@ class SliceConfigMalformedValueTest {
     Path tempDir;
 
     @Test
-    void load_malformedInstances_refusesNamingKeyAndValue() throws IOException {
+    void load_malformedInstances_refusesNamingTheKeyOnly() throws IOException {
         var path = Files.writeString(tempDir.resolve("slice.toml"), "[blueprint]\ninstances = \"3x\"\n");
 
         SliceConfig.load(path)
                    .onSuccess(config -> fail("instances = \"3x\" must refuse the load, loaded " + config))
                    .onFailure(cause -> assertThat(cause.message()).contains("blueprint.instances")
-                                                                  .contains("3x"));
+                                                                  .doesNotContain("3x"));
     }
 
     @Test

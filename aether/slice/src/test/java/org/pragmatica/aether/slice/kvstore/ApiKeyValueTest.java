@@ -19,6 +19,15 @@ class ApiKeyValueTest {
     private final long now = System.currentTimeMillis();
 
     @Test
+    void printedForm_leavesTheHashOut_andTheRecordKeepsIt() {
+        var key = ApiKeyValue.apiKeyValue("key-1", "planted-hash", 1L, 2L, "ACTIVE", 3L, 4L, "ADMIN");
+
+        assertThat(key.toString()).isEqualTo("ApiKeyValue[keyId=key-1, createdAt=1, expiresAt=2, status=ACTIVE, revokedAt=3,"
+                                             + " gracePeriodMs=4, authorizationRole=ADMIN]");
+        assertThat(key.keyHash()).isEqualTo("planted-hash");
+    }
+
+    @Test
     void isValidForAuth_activeWithoutExpiry_isTrue() {
         assertThat(active(NEVER).isValidForAuth()).isTrue();
     }

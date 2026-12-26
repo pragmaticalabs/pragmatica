@@ -104,7 +104,7 @@ class StreamRoutesWriteAdmissionTest {
     void publish_partitionBeyondTheCatalogsCount_is400_atANodeWithNoLocalEntry() {
         var serving = serving(Long.MAX_VALUE);
 
-        var failure = routes(serving, true, true).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("x", DECLARED))
+        var failure = routes(serving, true, true).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("x", Option.some(DECLARED)))
                                                  .await()
                                                  .fold(cause -> cause, _ -> fail("an undeclared partition must be refused"));
 
@@ -121,8 +121,8 @@ class StreamRoutesWriteAdmissionTest {
                                                                 STREAM,
                                                                 VERSION,
                                                                 "publish-batch",
-                                                                new PublishRequest[]{new PublishRequest("a", 0),
-                                                                                     new PublishRequest("b", DECLARED - 1)})
+                                                                new PublishRequest[]{new PublishRequest("a", Option.some(0)),
+                                                                                     new PublishRequest("b", Option.some(DECLARED - 1))})
                                                   .await()
                                                   .onFailure(cause -> fail("the batch must reach the owner: " + cause.message()))
                                                   .unwrap();
@@ -140,8 +140,8 @@ class StreamRoutesWriteAdmissionTest {
                                                                 STREAM,
                                                                 VERSION,
                                                                 "publish-batch",
-                                                                new PublishRequest[]{new PublishRequest("a", 0),
-                                                                                     new PublishRequest("b", DECLARED)})
+                                                                new PublishRequest[]{new PublishRequest("a", Option.some(0)),
+                                                                                     new PublishRequest("b", Option.some(DECLARED))})
                                                   .await()
                                                   .onFailure(cause -> fail("a per-item refusal never fails the batch: " + cause.message()))
                                                   .unwrap();
@@ -156,7 +156,7 @@ class StreamRoutesWriteAdmissionTest {
     void publish_streamKnownOnlyToTheRegistry_isRefusedNotFabricated() {
         var serving = serving(Long.MAX_VALUE);
 
-        var failure = routes(serving, false, true).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("x", 0))
+        var failure = routes(serving, false, true).publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("x", Option.some(0)))
                                                   .await()
                                                   .fold(cause -> cause, _ -> fail("a stream with no declared count must not be written"));
 
@@ -172,7 +172,7 @@ class StreamRoutesWriteAdmissionTest {
         var serving = serving(0);
         var routes = routes(serving, true, StreamNamespacesService.inMemory(), StreamWriteRouter.localOnly(serving));
 
-        var failure = routes.publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("x", 0))
+        var failure = routes.publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("x", Option.some(0)))
                             .await()
                             .fold(cause -> cause, _ -> fail("a node that cannot hold the ring cannot append"));
 
@@ -240,7 +240,7 @@ class StreamRoutesWriteAdmissionTest {
     // === helpers ===
 
     private PublishApi publishApi(StreamApiRoutes routes) {
-        return partition -> routes.publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("payload", partition))
+        return partition -> routes.publishEvent(NAMESPACE, STREAM, VERSION, new PublishRequest("payload", Option.some(partition)))
                                   .await()
                                   .onFailure(cause -> fail("publish must be answered like the owner would: " + cause.message()))
                                   .unwrap();

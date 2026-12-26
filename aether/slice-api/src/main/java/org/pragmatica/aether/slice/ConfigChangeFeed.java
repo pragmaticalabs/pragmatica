@@ -19,6 +19,8 @@ public interface ConfigChangeFeed {
     /// Registers a subscription for `section` and runs the registration delivery (see [Watched#watch]).
     /// `bind` builds the section's record from the current configuration; it is called on the calling thread
     /// for the registration and later on the subscription's own delivery thread.
+    /// While configuration writes keep overlapping the registration read, the call waits, for a few seconds at most, and
+    /// then fails.
     <T> Result<Watched.Subscription> subscribe(String owner,
                                                String section,
                                                Fn0<Result<T>> bind,
